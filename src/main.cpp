@@ -155,6 +155,8 @@ namespace
 		}
 
 		// Fall back to a normal DXGI swap chain on the device we already made.
+		if (OptiScalerBridge::IsActive())
+			OptiScalerBridge::NotifySwapChainFailed();
 		SwapChain::ClearPresentScale();
 		if (settings.upscaling.load() && settings.enbTextureSharpening.load())
 			InstallSamplerBias(*a_device, -0.5f);
@@ -390,7 +392,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 2, 0, 65, 0 },
+	.Version = REL::Version{ 2, 0, 66, 0 },
 	.Name = "Slop Upscaling and Framegen"sv,
 	.Author = "Tester"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,

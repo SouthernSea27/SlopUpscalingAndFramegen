@@ -343,7 +343,9 @@ namespace OptiScalerBridge
 		if (g_existingFound) {
 			g_active = true;
 			g_activeAtomic.store(true, std::memory_order_release);
-			const std::string msg = std::format("already loaded by game folder ({})", g_existingName);
+			const std::string msg = g_proxySkipped
+			                            ? std::format("already loaded by game folder ({}); plugin swap chain not created: {}", g_existingName, g_proxySkipReason)
+			                            : std::format("already loaded by game folder ({})", g_existingName);
 			PublishStatus(true, msg);
 			logger::info("[OptiScaler] Using existing instance: {}", msg);
 			return true;
@@ -430,6 +432,16 @@ namespace OptiScalerBridge
 			PublishStatus(true, msg);
 			logger::warn("[OptiScaler] {} (Present currently resolves to {})", msg, presentOwner);
 		}
+	}
+
+	void NotifySwapChainFailed()
+	{
+		if (!IsActive())
+			return;
+		std::scoped_lock lock(g_mutex);
+		const std::string msg = "loaded, but the plugin's swap chain could not be created - restart with OptiScaler off (see log)";
+		PublishStatus(true, msg);
+		logger::error("[OptiScaler] {}", msg);
 	}
 
 	std::string StatusText()

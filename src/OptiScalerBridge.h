@@ -28,6 +28,9 @@ namespace OptiScalerBridge
 	// to verify OptiScaler actually hooked the swap chain, updating status/log if not.
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory = nullptr);
 
+	// Called if SwapChain::Create() fails after OptiScaler was already loaded.
+	void NotifySwapChainFailed();
+
 	// Human-readable status for the menu and logs.
 	std::string StatusText();
 }
