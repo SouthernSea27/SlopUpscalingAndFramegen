@@ -64,8 +64,13 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
 ## Using with OptiScaler (Optional)
 - OptiScaler is **not** bundled; download it separately.
 - Place OptiScaler's files in `Data\OptiScaler\` (directly or as a regular MO2 mod) and rename OptiScaler's DLL to **`OptiScaler.asi`** (documented non-proxy mode; `OptiScaler.dll` is a warned fallback).
+- Recommended `Data\OptiScaler\OptiScaler.ini` settings for Skyrim:
+  - `[FSR] FsrAgilitySDKUpgrade=false` (prevents `0x887E0003` D3D12 init failure)
+  - `[Menu] OverlayMenu=true` + `[Hotfix] ManualInputPolling=true` (keeps OptiScaler FG active while avoiding `WndProc` crashes with other SKSE ImGui mods)
+  - `[Upscalers] Dx12Upscaler=fsr31` (or `xess`/`dlss` if those DLLs are supplied)
+  - `[FrameGen] Enabled=true`, `FGInput=fsrfg`, `FGOutput=fsrfg` (the plugin auto-selects FFX FG + real HUD-less feed when `FGInput=fsrfg` to prevent UI shaking, or plain passthrough when `FGInput=upscaler`)
 - Enable **OptiScaler** in the in-game menu (or `[OptiScaler] Enabled=true` in `FSR4Standalone.ini`) and restart Skyrim.
-- While active, this plugin creates a plain D3D12 swap chain (disabling its own FSR FG / XeFG / DLSS-G) and feeds D3D12 upscaling inputs (FSR / XeSS) to OptiScaler. The plugin's upscaler setting selects OptiScaler's **input**; choose the **output** upscaler and OptiFG inside OptiScaler's overlay (`Insert`, configurable via `ShortcutKey` in `OptiScaler.ini`).
+- The plugin's upscaler setting selects OptiScaler's **input**; choose the **output** upscaler and FG inside OptiScaler (`Insert`, configurable via `ShortcutKey` in `OptiScaler.ini`).
 - Keep only one FPS limiter / latency tool active (do not stack the plugin's FPS cap with OptiScaler / Fakenvapi / Anti-Lag 2).
 - **RDNA 2 note:** OptiScaler releases do not bundle FSR 4 INT8; on RX 6000 GPUs, the plugin's own built-in FSR 4 path remains the better default unless you place the INT8 upscaler DLL in `Data\OptiScaler\`.
 

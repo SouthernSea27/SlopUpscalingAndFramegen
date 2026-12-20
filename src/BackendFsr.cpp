@@ -4,6 +4,7 @@
 #include "Backends.h"
 #include "Config.h"
 #include "Ffx.h"
+#include "OptiScalerBridge.h"
 #include "antilag2/ffx_antilag2_dx12.h"
 
 namespace Backends
@@ -172,8 +173,12 @@ namespace Backends
 					return nullptr;
 				}
 				createdSwapChain = swapChain;
+				createdFactory = a_factory;
+				presentCount = 0;
 				a_queue->GetDevice(IID_PPV_ARGS(device.put()));
-				if (device && SUCCEEDED(AMD::AntiLag2DX12::Initialize(&antiLag2, device.get()))) {
+				if (OptiScalerBridge::IsActive()) {
+					logger::info("[Anti-Lag 2] Skipped while OptiScaler is active (latency handled by OptiScaler)");
+				} else if (device && SUCCEEDED(AMD::AntiLag2DX12::Initialize(&antiLag2, device.get()))) {
 					antiLag2Ready = true;
 					{
 						auto& st = Config::GetStatus();
@@ -205,6 +210,8 @@ namespace Backends
 
 			void BeforePresent(const FrameGenParams& p) override
 			{
+				if (OptiScalerBridge::IsActive() && ++presentCount == 60 && createdSwapChain)
+					OptiScalerBridge::VerifyHooked(createdSwapChain, createdFactory);
 				if (!context)
 					return;
 
@@ -327,6 +334,8 @@ namespace Backends
 			ffx::Context swapChainContext = nullptr;
 			ffx::Context context = nullptr;
 			IDXGISwapChain4* createdSwapChain = nullptr;
+			IDXGIFactory2* createdFactory = nullptr;
+			std::uint32_t presentCount = 0;
 			AMD::AntiLag2DX12::Context antiLag2{};
 			bool antiLag2Ready = false;
 			std::string provider = "FSR FG";

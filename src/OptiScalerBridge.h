@@ -24,6 +24,10 @@ namespace OptiScalerBridge
 	// True once OptiScaler is active in this session (loaded by us or already loaded from game root).
 	bool IsActive();
 
+	// True when OptiScaler is active and OptiScaler.ini [FrameGen] FGInput selects FSR-FG (or nofg/auto),
+	// so the plugin should feed its FFX FG + real HUD-less buffer instead of a plain passthrough swap chain.
+	bool ShouldFeedFsrFg();
+
 	// One-time late check (~present 60): inspects Present (and optional fresh factory) jump targets
 	// to verify OptiScaler actually hooked the swap chain, updating status/log if not.
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory = nullptr);

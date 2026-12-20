@@ -40,7 +40,7 @@ namespace Menu
 		{
 			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus;
 			std::vector<std::string> versions;
-			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
 			double refresh = 0.0;
@@ -66,6 +66,7 @@ namespace Menu
 			c.generating = st.frameGenerationRunning;
 			c.streamlineLoaded = st.streamlineLoaded;
 			c.optiScalerLoaded = st.optiScalerLoaded;
+			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
 			c.optiScalerStatus = st.optiScalerStatus;
 			c.enb = st.enbDetected;
 			c.presentUpscaling = st.presentUpscaling;
@@ -343,17 +344,20 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("Frame Generation");
-			const bool fgHandledByOpti = a_st.optiScalerLoaded;
-			if (fgHandledByOpti)
-				ImGui::TextColored(kBlue, "Handled by OptiScaler (FPS readout shows base FPS, not OptiFG output).");
-			ImGui::BeginDisabled(!a_st.proxyActive || fgHandledByOpti);
+			const bool fgBackendLockedByOpti = a_st.optiScalerLoaded;
+			const bool fgPassthroughByOpti = a_st.optiScalerLoaded && !a_st.optiScalerFeedFsrFg;
+			if (fgPassthroughByOpti)
+				ImGui::TextColored(kBlue, "Handled by OptiScaler (passthrough; FPS readout shows base FPS, not OptiFG output).");
+			else if (fgBackendLockedByOpti)
+				ImGui::TextColored(kBlue, "Feeding FSR FG + HUD-less to OptiScaler (auto-selected from OptiScaler.ini FGInput).");
+			ImGui::BeginDisabled(!a_st.proxyActive || fgPassthroughByOpti);
 			BoolRow("Enable frame generation", s.frameGeneration, false,
 				"Generates intermediate frames to multiply displayed smoothness.");
 			ImGui::EndDisabled();
 			if (!a_st.proxyActive)
 				ImGui::TextColored(kRed, "Unavailable this session: %s", a_st.frameGenState.c_str());
 
-			ImGui::BeginDisabled(fgHandledByOpti);
+			ImGui::BeginDisabled(fgBackendLockedByOpti);
 			const bool nv = NvidiaUsable(a_st);
 			OptionCombo("Frame generator", s.frameGenBackend,
 				{ { "AMD FSR FG (any GPU, 2x)" },
@@ -602,10 +606,14 @@ namespace Menu
 				const char* llLabel = wantedFg == 2 ? "Low latency (NVIDIA Reflex)" :
 				                      wantedFg == 1 ? "Low latency (Intel XeLL)" :
 				                                      "Low latency (AMD Anti-Lag 2)";
+				ImGui::BeginDisabled(a_st.optiScalerLoaded);
 				OptionCombo(llLabel, s.reflexMode,
 					{ { "Off" }, { "On" }, { "On + boost", wantedFg == 2, "Boost is NVIDIA Reflex only" } },
 					false, "Reduces input lag, especially helpful with frame generation.");
-				if (wantedFg != 0 && s.frameGeneration.load() && s.reflexMode.load() == 0)
+				ImGui::EndDisabled();
+				if (a_st.optiScalerLoaded)
+					ImGui::TextColored(kBlue, "Low latency handled by OptiScaler.");
+				else if (wantedFg != 0 && s.frameGeneration.load() && s.reflexMode.load() == 0)
 					ImGui::TextColored(kGrey, "XeFG/DLSS-G keep low latency active while generating frames.");
 				else if (wantedFg == 0)
 					ImGui::TextColored(a_st.antiLag2 ? kGreen : kGrey,

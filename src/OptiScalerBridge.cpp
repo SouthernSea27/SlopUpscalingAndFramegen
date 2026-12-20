@@ -21,6 +21,7 @@ namespace OptiScalerBridge
 		std::atomic<bool> g_checkedAtomic{ false };
 		std::atomic<bool> g_willActivateAtomic{ false };
 		std::atomic<bool> g_activeAtomic{ false };
+		std::atomic<bool> g_feedFsrFgAtomic{ false };
 		bool g_checked = false;
 		bool g_willActivate = false;
 		bool g_loadAttempted = false;
@@ -257,7 +258,73 @@ namespace OptiScalerBridge
 			auto& st = Config::GetStatus();
 			std::scoped_lock lock(st.mutex);
 			st.optiScalerLoaded = a_loaded;
+			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
 			st.optiScalerStatus = a_text;
+		}
+
+		std::string TrimA(std::string a_s)
+		{
+			const auto isWs = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+			while (!a_s.empty() && isWs(a_s.back()))
+				a_s.pop_back();
+			std::size_t i = 0;
+			while (i < a_s.size() && isWs(a_s[i]))
+				++i;
+			return a_s.substr(i);
+		}
+
+		// Read-only startup inspection of OptiScaler.ini:
+		// 1. Determines whether to feed FFX FG + HUD-less (FGInput=fsrfg / nofg / auto / none)
+		//    or use a plain passthrough swap chain (FGInput=upscaler / other / unreadable).
+		// 2. Logs a helpful warning if FsrAgilitySDKUpgrade is not false (known 0x887E0003 cause).
+		bool InspectOptiScalerIni(const std::wstring& a_iniPath)
+		{
+			std::ifstream in{ std::filesystem::path(a_iniPath) };
+			if (!in.is_open()) {
+				logger::info("[OptiScaler] OptiScaler.ini not found at {}; using plain passthrough swap chain",
+					stl::utf16_to_utf8(a_iniPath).value_or("?"));
+				return false;
+			}
+
+			std::string section, line;
+			std::string fgInput = "auto";
+			std::string agilityUpgrade = "auto";
+			while (std::getline(in, line)) {
+				if (const auto semi = line.find(';'); semi != std::string::npos)
+					line.erase(semi);
+				line = TrimA(line);
+				if (line.empty() || line[0] == '#')
+					continue;
+				if (line.front() == '[' && line.back() == ']') {
+					section = LowerA(TrimA(line.substr(1, line.size() - 2)));
+					continue;
+				}
+				const auto eq = line.find('=');
+				if (eq == std::string::npos)
+					continue;
+				const auto key = LowerA(TrimA(line.substr(0, eq)));
+				const auto val = LowerA(TrimA(line.substr(eq + 1)));
+				if (section == "framegen" && key == "fginput")
+					fgInput = val;
+				else if (section == "fsr" && key == "fsragilitysdkupgrade")
+					agilityUpgrade = val;
+			}
+
+			if (agilityUpgrade != "false" && agilityUpgrade != "0") {
+				logger::warn("[OptiScaler] OptiScaler.ini has FsrAgilitySDKUpgrade={}; if D3D12 init fails with 0x887E0003, set FsrAgilitySDKUpgrade=false",
+					agilityUpgrade);
+			}
+
+			if (fgInput == "fsrfg") {
+				logger::info("[OptiScaler] OptiScaler.ini FGInput=fsrfg: feeding FFX FG + real HUD-less buffer to OptiScaler");
+				return true;
+			}
+			if (fgInput.empty() || fgInput == "auto" || fgInput == "nofg" || fgInput == "none") {
+				logger::info("[OptiScaler] OptiScaler.ini FGInput={}: feeding FFX FG (AMD FG direct with HUD-less)", fgInput.empty() ? "empty" : fgInput);
+				return true;
+			}
+			logger::info("[OptiScaler] OptiScaler.ini FGInput={}: using plain passthrough swap chain (avoids double FG)", fgInput);
+			return false;
 		}
 	}
 
@@ -341,6 +408,9 @@ namespace OptiScalerBridge
 		g_loadAttempted = true;
 
 		if (g_existingFound) {
+			const std::wstring iniPath = ExeDirectory() + L"OptiScaler.ini";
+			const bool feedFg = !g_proxySkipped && InspectOptiScalerIni(iniPath);
+			g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
 			g_active = true;
 			g_activeAtomic.store(true, std::memory_order_release);
 			const std::string msg = g_proxySkipped
@@ -364,6 +434,9 @@ namespace OptiScalerBridge
 			logger::warn("[OptiScaler] Loading fallback Data\\OptiScaler\\OptiScaler.dll; renaming to OptiScaler.asi is recommended (documented non-proxy mode)");
 		}
 
+		const std::wstring iniPath = (std::filesystem::path(g_candidatePath).parent_path() / L"OptiScaler.ini").wstring();
+		const bool feedFg = InspectOptiScalerIni(iniPath);
+
 		const std::string pathUtf8 = stl::utf16_to_utf8(g_candidatePath).value_or(g_candidateFilename);
 		logger::info("[OptiScaler] Calling LoadLibraryExW(\"{}\")", pathUtf8);
 		HMODULE mod = LoadLibraryExW(g_candidatePath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -372,6 +445,7 @@ namespace OptiScalerBridge
 
 		if (!mod) {
 			g_active = false;
+			g_feedFsrFgAtomic.store(false, std::memory_order_relaxed);
 			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("{} found but failed to load (error {}) - running without it; swap chain replacement stays on until restart", g_candidateFilename, err);
 			PublishStatus(false, msg);
@@ -380,16 +454,23 @@ namespace OptiScalerBridge
 		}
 
 		g_module = mod;
+		g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
 		g_active = true;
 		g_activeAtomic.store(true, std::memory_order_release);
 		PublishStatus(true, "active (press Insert)");
-		logger::info("[OptiScaler] Loaded {} successfully; passthrough D3D12 swap chain enabled (press Insert for OptiScaler menu)", g_candidateFilename);
+		logger::info("[OptiScaler] Loaded {} successfully; {} (press Insert for OptiScaler menu)",
+			g_candidateFilename, feedFg ? "feeding FFX FG + HUD-less" : "plain passthrough D3D12 swap chain enabled");
 		return true;
 	}
 
 	bool IsActive()
 	{
 		return g_activeAtomic.load(std::memory_order_acquire);
+	}
+
+	bool ShouldFeedFsrFg()
+	{
+		return IsActive() && g_feedFsrFgAtomic.load(std::memory_order_acquire);
 	}
 
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory)
@@ -419,15 +500,21 @@ namespace OptiScalerBridge
 			}
 		}
 
+		std::string presentOwner = "unknown";
+		if (presentMod) {
+			wchar_t buf[MAX_PATH]{};
+			if (GetModuleFileNameW(presentMod, buf, MAX_PATH))
+				presentOwner = stl::utf16_to_utf8(std::filesystem::path(buf).filename().wstring()).value_or("unknown");
+		}
+
 		if (hooked) {
-			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler");
+			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler (Present -> {})", presentOwner);
+		} else if (g_feedFsrFgAtomic.load(std::memory_order_relaxed) &&
+		           LowerA(presentOwner) == "amd_fidelityfx_framegeneration_dx12.dll") {
+			const std::string msg = "active (AMD FG direct; OptiScaler not in FG path)";
+			PublishStatus(true, msg);
+			logger::info("[OptiScaler] Present resolves to {} (AMD FG running directly with HUD-less; OptiScaler not in FG path)", presentOwner);
 		} else {
-			std::string presentOwner = "unknown";
-			if (presentMod) {
-				wchar_t buf[MAX_PATH]{};
-				if (GetModuleFileNameW(presentMod, buf, MAX_PATH))
-					presentOwner = stl::utf16_to_utf8(std::filesystem::path(buf).filename().wstring()).value_or("unknown");
-			}
 			const std::string msg = "OptiScaler hooks not detected - if Insert does nothing, check Data\\OptiScaler\\OptiScaler.log";
 			PublishStatus(true, msg);
 			logger::warn("[OptiScaler] {} (Present currently resolves to {})", msg, presentOwner);

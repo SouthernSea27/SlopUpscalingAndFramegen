@@ -1778,20 +1778,34 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		const bool optiActive = OptiScalerBridge::IsActive();
 		const bool optiFailedNoFfx = OptiScalerBridge::WillActivate() && !optiActive && !Ffx::HasFrameGeneration();
 		if (optiActive || optiFailedNoFfx) {
-			frameGen = std::make_unique<PassthroughFrameGen>(optiActive ? "OptiScaler (passthrough)" : "Passthrough (no FG)");
 			auto swapQueue = Interop::NativeQueue();
 			if (!swapQueue) {
-				logger::error("[FG] No D3D12 queue for passthrough swap chain");
-				frameGen.reset();
+				logger::error("[FG] No D3D12 queue for OptiScaler swap chain");
 				return nullptr;
 			}
-			logger::info("[FG] {}: creating plain D3D12 swap chain", frameGen->ProviderName());
-			created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);
+			if (optiActive && OptiScalerBridge::ShouldFeedFsrFg() && Ffx::HasFrameGeneration()) {
+				frameGen = Backends::CreateFsrFrameGen();
+				if (frameGen) {
+					logger::info("[FG] OptiScaler (FSR FG + HUD-less feed): creating FFX FG swap chain");
+					created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);
+					if (created)
+						activeKind = 0;
+					else {
+						logger::warn("[FG] OptiScaler FSR FG swap chain creation failed; falling back to plain passthrough swap chain");
+						frameGen.reset();
+					}
+				}
+			}
 			if (!created) {
-				frameGen.reset();
-				return nullptr;
+				frameGen = std::make_unique<PassthroughFrameGen>(optiActive ? "OptiScaler (passthrough)" : "Passthrough (no FG)");
+				logger::info("[FG] {}: creating plain D3D12 swap chain", frameGen->ProviderName());
+				created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);
+				if (!created) {
+					frameGen.reset();
+					return nullptr;
+				}
+				activeKind = 0;
 			}
-			activeKind = 0;
 		} else {
 			// The chosen generator first; if it cannot run on this GPU, fall back to FSR FG.
 			for (const std::uint32_t kind : { requested, 0u }) {

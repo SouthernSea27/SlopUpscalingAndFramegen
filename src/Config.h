@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.68";
+	inline constexpr const char* kVersion = "2.0.69";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -119,6 +119,7 @@ namespace Config
 		std::uint32_t vendorId = 0;                             // 0x1002 AMD, 0x10DE NVIDIA, 0x8086 Intel
 		bool streamlineLoaded = false;                          // NVIDIA Streamline initialised at startup
 		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
+		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
 		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
 		std::string upscalerRequested, frameGenRequested;       // what the settings asked for
 		std::uint32_t frameGenMaxGenerated = 1;                 // frames the active generator can add per real one
