@@ -12,6 +12,11 @@ namespace OptiScalerBridge
 	// module is already loaded in the process or Data\OptiScaler\OptiScaler.asi|.dll exists on disk.
 	bool WillActivate();
 
+	// Called from the non-proxy D3D11 hook branch when the D3D12 swap chain proxy was skipped
+	// (e.g. exclusive fullscreen or another frame generator conflict), so LoadIfEnabled() will not
+	// load OptiScaler onto the live D3D11 swap chain.
+	void SetProxySkipped(const std::string& a_reason);
+
 	// Loads Data\OptiScaler\OptiScaler.asi (or fallback .dll) if WillActivate() is true and no
 	// existing OptiScaler instance is already loaded. Safe to call repeatedly.
 	bool LoadIfEnabled();

@@ -1291,6 +1291,7 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			std::string ProviderName() const override { return name; }
 			std::uint32_t MaxGeneratedFrames() const override { return 1; }
 			bool LastPresentGenerated() const override { return false; }
+			bool IsPassthrough() const override { return true; }
 
 		private:
 			std::string name;
@@ -2102,6 +2103,8 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		std::string state;
 		if (!frameGen) {
 			state = "unavailable";
+		} else if (frameGen->IsPassthrough()) {
+			state = OptiScalerBridge::IsActive() ? "handled by OptiScaler" : "unavailable (OptiScaler failed to load)";
 		} else if (!settings.frameGeneration.load()) {
 			state = "off (setting)";
 		} else if (refreshRate < 119.0 && !settings.frameGenerationLowRefresh.load()) {

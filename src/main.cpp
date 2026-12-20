@@ -102,6 +102,8 @@ namespace
 			logger::warn("[Device] Frame generation unavailable: {}", reason);
 
 		if (!proxy) {
+			if (optiWillActivate)
+				OptiScalerBridge::SetProxySkipped(reason);
 			SwapChain::ClearPresentScale();
 			const HRESULT hr = originalCreateDeviceAndSwapChain(a_adapter, a_driverType, a_software, a_flags, a_levels, a_levelCount,
 				a_sdkVersion, a_desc, a_swapChain, a_device, a_level, a_context);
@@ -388,7 +390,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 2, 0, 64, 0 },
+	.Version = REL::Version{ 2, 0, 65, 0 },
 	.Name = "Slop Upscaling and Framegen"sv,
 	.Author = "Tester"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,

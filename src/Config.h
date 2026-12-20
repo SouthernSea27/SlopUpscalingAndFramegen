@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.64";
+	inline constexpr const char* kVersion = "2.0.65";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)

@@ -133,6 +133,8 @@ namespace Backends
 		virtual bool LastPresentGenerated() const { return true; }
 		// Actual total frames presented per real frame on the last Present (e.g. 2 = 2x, 4 = 4x), or 0 if unknown.
 		virtual std::uint32_t LastFramesPresented() const { return 0; }
+		// True for a plain passthrough swap chain (no internal FG backend attached).
+		virtual bool IsPassthrough() const { return false; }
 	};
 
 	// Factories (one per backend, each in its own .cpp). Return null if the runtime DLLs are missing.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
@@ -17,17 +18,22 @@ namespace OptiScalerBridge
 	namespace
 	{
 		std::mutex g_mutex;
+		std::atomic<bool> g_checkedAtomic{ false };
+		std::atomic<bool> g_willActivateAtomic{ false };
+		std::atomic<bool> g_activeAtomic{ false };
 		bool g_checked = false;
 		bool g_willActivate = false;
 		bool g_loadAttempted = false;
 		bool g_active = false;
 		bool g_existingFound = false;
 		bool g_isDllFallback = false;
+		bool g_proxySkipped = false;
 		bool g_hookVerified = false;
 		HMODULE g_module = nullptr;
 		std::wstring g_candidatePath;
 		std::string g_candidateFilename;
 		std::string g_existingName;
+		std::string g_proxySkipReason;
 		std::string g_statusText = "off";
 
 		std::wstring ExeDirectory()
@@ -257,15 +263,24 @@ namespace OptiScalerBridge
 
 	bool WillActivate()
 	{
+		if (g_checkedAtomic.load(std::memory_order_acquire))
+			return g_willActivateAtomic.load(std::memory_order_relaxed);
+
 		std::scoped_lock lock(g_mutex);
 		if (g_checked)
 			return g_willActivate;
 		g_checked = true;
 
+		auto finish = [&](bool a_result) {
+			g_willActivate = a_result;
+			g_willActivateAtomic.store(a_result, std::memory_order_relaxed);
+			g_checkedAtomic.store(true, std::memory_order_release);
+			return a_result;
+		};
+
 		if (!Config::Startup().optiScaler) {
 			PublishStatus(false, "off");
-			g_willActivate = false;
-			return false;
+			return finish(false);
 		}
 
 		const std::wstring exeDir = ExeDirectory();
@@ -273,9 +288,8 @@ namespace OptiScalerBridge
 
 		if (DetectExistingLocked(optiDir, g_existingName, g_module)) {
 			g_existingFound = true;
-			g_willActivate = true;
 			logger::info("[OptiScaler] Existing instance already loaded ({}); will use passthrough swap chain", g_existingName);
-			return true;
+			return finish(true);
 		}
 
 		std::error_code ec;
@@ -293,26 +307,27 @@ namespace OptiScalerBridge
 			g_candidatePath = a_path;
 			g_candidateFilename = a_name;
 			g_isDllFallback = a_fallback;
-			g_willActivate = true;
 			return true;
 		};
 		if (tryCandidate(asiPath, "OptiScaler.asi", false))
-			return true;
-		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos) {
-			g_willActivate = false;
-			return false;
-		}
+			return finish(true);
+		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos)
+			return finish(false);
 		if (tryCandidate(dllPath, "OptiScaler.dll", true))
-			return true;
-		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos) {
-			g_willActivate = false;
-			return false;
-		}
+			return finish(true);
+		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos)
+			return finish(false);
 
 		PublishStatus(false, "Data\\OptiScaler\\OptiScaler.asi not found");
 		logger::warn("[OptiScaler] Enabled in settings, but neither Data\\OptiScaler\\OptiScaler.asi nor OptiScaler.dll was found; running normally without OptiScaler");
-		g_willActivate = false;
-		return false;
+		return finish(false);
+	}
+
+	void SetProxySkipped(const std::string& a_reason)
+	{
+		std::scoped_lock lock(g_mutex);
+		g_proxySkipped = true;
+		g_proxySkipReason = a_reason.empty() ? "D3D12 swap chain proxy not created" : a_reason;
 	}
 
 	bool LoadIfEnabled()
@@ -327,10 +342,20 @@ namespace OptiScalerBridge
 
 		if (g_existingFound) {
 			g_active = true;
+			g_activeAtomic.store(true, std::memory_order_release);
 			const std::string msg = std::format("already loaded by game folder ({})", g_existingName);
 			PublishStatus(true, msg);
 			logger::info("[OptiScaler] Using existing instance: {}", msg);
 			return true;
+		}
+
+		if (g_proxySkipped) {
+			g_active = false;
+			g_activeAtomic.store(false, std::memory_order_release);
+			const std::string msg = std::format("not loaded: {}", g_proxySkipReason);
+			PublishStatus(false, msg);
+			logger::warn("[OptiScaler] Skipping load because D3D12 swap chain proxy was not created ({})", g_proxySkipReason);
+			return false;
 		}
 
 		if (g_isDllFallback) {
@@ -345,6 +370,7 @@ namespace OptiScalerBridge
 
 		if (!mod) {
 			g_active = false;
+			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("{} found but failed to load (error {}) - running without it; swap chain replacement stays on until restart", g_candidateFilename, err);
 			PublishStatus(false, msg);
 			logger::error("[OptiScaler] {}", msg);
@@ -353,6 +379,7 @@ namespace OptiScalerBridge
 
 		g_module = mod;
 		g_active = true;
+		g_activeAtomic.store(true, std::memory_order_release);
 		PublishStatus(true, "active (press Insert)");
 		logger::info("[OptiScaler] Loaded {} successfully; passthrough D3D12 swap chain enabled (press Insert for OptiScaler menu)", g_candidateFilename);
 		return true;
@@ -360,8 +387,7 @@ namespace OptiScalerBridge
 
 	bool IsActive()
 	{
-		std::scoped_lock lock(g_mutex);
-		return g_active;
+		return g_activeAtomic.load(std::memory_order_acquire);
 	}
 
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory)
@@ -372,11 +398,13 @@ namespace OptiScalerBridge
 		g_hookVerified = true;
 
 		bool hooked = false;
+		HMODULE presentMod = nullptr;
 		if (a_swapChain) {
 			auto** vtable = *reinterpret_cast<void***>(a_swapChain);
 			if (IsReadableMemory(vtable, sizeof(void*) * 9)) {
 				// IDXGISwapChain::Present is vtable slot 8.
-				if (ResolveTargetModule(vtable[8]) == g_module)
+				presentMod = ResolveTargetModule(vtable[8]);
+				if (presentMod == g_module)
 					hooked = true;
 			}
 		}
@@ -392,9 +420,15 @@ namespace OptiScalerBridge
 		if (hooked) {
 			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler");
 		} else {
-			const std::string msg = "loaded but not hooking - check Data\\OptiScaler\\OptiScaler.log";
+			std::string presentOwner = "unknown";
+			if (presentMod) {
+				wchar_t buf[MAX_PATH]{};
+				if (GetModuleFileNameW(presentMod, buf, MAX_PATH))
+					presentOwner = stl::utf16_to_utf8(std::filesystem::path(buf).filename().wstring()).value_or("unknown");
+			}
+			const std::string msg = "OptiScaler hooks not detected - if Insert does nothing, check Data\\OptiScaler\\OptiScaler.log";
 			PublishStatus(true, msg);
-			logger::warn("[OptiScaler] {}", msg);
+			logger::warn("[OptiScaler] {} (Present currently resolves to {})", msg, presentOwner);
 		}
 	}
 
