@@ -3,7 +3,9 @@
 
 #include "Config.h"
 #include "Diagnostics.h"
+#include "Ffx.h"
 #include "Game.h"
+#include "OptiScalerBridge.h"
 
 #include <d3dx12/d3dx12.h>
 #include <unordered_map>
@@ -1251,6 +1253,62 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			status.frameGenState = a_state;
 		}
 
+		// Plain D3D12 swap chain with no internal frame generator attached.
+		// Used when OptiScaler owns the swap chain (and as a safe fallback if OptiScaler failed to load
+		// on a proxy that skipped Ffx::HasFrameGeneration()).
+		class PassthroughFrameGen final : public Backends::IFrameGen
+		{
+		public:
+			explicit PassthroughFrameGen(std::string a_name) : name(std::move(a_name)) {}
+
+			IDXGISwapChain4* CreateSwapChain(IDXGIFactory4* a_factory, ID3D12CommandQueue* a_queue, HWND a_window, const DXGI_SWAP_CHAIN_DESC1& a_desc) override
+			{
+				if (!a_factory || !a_queue)
+					return nullptr;
+				winrt::com_ptr<IDXGISwapChain1> sc1;
+				const HRESULT hr = a_factory->CreateSwapChainForHwnd(a_queue, a_window, &a_desc, nullptr, nullptr, sc1.put());
+				if (FAILED(hr) || !sc1) {
+					logger::error("[FG] {} CreateSwapChainForHwnd failed (hr {:#x})", name, static_cast<std::uint32_t>(hr));
+					return nullptr;
+				}
+				winrt::com_ptr<IDXGISwapChain4> sc4;
+				if (FAILED(sc1->QueryInterface(IID_PPV_ARGS(sc4.put()))) || !sc4) {
+					logger::error("[FG] {} IDXGISwapChain4 query failed", name);
+					return nullptr;
+				}
+				sc = sc4.get();
+				fac = a_factory;
+				presents = 0;
+				return sc4.detach();
+			}
+
+			void OnResize(const DXGI_SWAP_CHAIN_DESC1&) override {}
+			void BeforePresent(const Backends::FrameGenParams&) override
+			{
+				if (++presents == 60 && sc)
+					OptiScalerBridge::VerifyHooked(sc, fac);
+			}
+			std::string ProviderName() const override { return name; }
+			std::uint32_t MaxGeneratedFrames() const override { return 1; }
+			bool LastPresentGenerated() const override { return false; }
+
+		private:
+			std::string name;
+			IDXGISwapChain* sc = nullptr;
+			IDXGIFactory2* fac = nullptr;
+			std::uint32_t presents = 0;
+		};
+
+		winrt::com_ptr<IDXGIFactory4> GetActiveFactory(IDXGIAdapter* a_adapter)
+		{
+			if (auto fresh = Interop::FreshFactory())
+				return fresh;
+			winrt::com_ptr<IDXGIFactory4> factory;
+			if (a_adapter && SUCCEEDED(a_adapter->GetParent(IID_PPV_ARGS(factory.put()))))
+				return factory;
+			return nullptr;
+		}
+
 		const char* const kFrameGenNames[] = { "FSR FG", "XeFG", "DLSS-G" };
 
 		std::unique_ptr<Backends::IFrameGen> MakeFrameGen(std::uint32_t a_kind)
@@ -1681,8 +1739,8 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		window = a_desc.OutputWindow;
 		refreshRate = QueryRefreshRate(window);
 
-		winrt::com_ptr<IDXGIFactory4> factory;
-		if (FAILED(a_adapter->GetParent(IID_PPV_ARGS(factory.put())))) {
+		winrt::com_ptr<IDXGIFactory4> factory = GetActiveFactory(a_adapter);
+		if (!factory) {
 			logger::error("[FG] No DXGI factory");
 			return nullptr;
 		}
@@ -1715,41 +1773,60 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			std::scoped_lock lock(status.mutex);
 			status.frameGenRequested = kFrameGenNames[requested];
 		}
-		// The chosen generator first; if it cannot run on this GPU, fall back to FSR FG.
 		IDXGISwapChain4* created = nullptr;
-		for (const std::uint32_t kind : { requested, 0u }) {
-			if (created || (kind == 0 && requested == 0 && frameGen))
-				break;
-			frameGen = MakeFrameGen(kind);
-			if (!frameGen)
-				continue;
-			// DLSS-G builds its swap chain through Streamline and needs the proxy queue; FSR FG and XeFG
-			// hand the queue straight to DXGI, which must get the real one.
-			winrt::com_ptr<ID3D12CommandQueue> swapQueue;
-			if (kind == 2)
-				swapQueue.copy_from(Interop::Queue());
-			else
-				swapQueue = Interop::NativeQueue();
+		const bool optiActive = OptiScalerBridge::IsActive();
+		const bool optiFailedNoFfx = OptiScalerBridge::WillActivate() && !optiActive && !Ffx::HasFrameGeneration();
+		if (optiActive || optiFailedNoFfx) {
+			frameGen = std::make_unique<PassthroughFrameGen>(optiActive ? "OptiScaler (passthrough)" : "Passthrough (no FG)");
+			auto swapQueue = Interop::NativeQueue();
 			if (!swapQueue) {
-				logger::error("[FG] No D3D12 queue for the swap chain");
+				logger::error("[FG] No D3D12 queue for passthrough swap chain");
 				frameGen.reset();
 				return nullptr;
 			}
-			logger::info("[FG] {}: swap chain queue {}", kFrameGenNames[kind], swapQueue.get() == Interop::Queue() ? "direct" : "native (Streamline proxy bypassed)");
+			logger::info("[FG] {}: creating plain D3D12 swap chain", frameGen->ProviderName());
 			created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);
-			if (created)
-				activeKind = kind;
 			if (!created) {
 				frameGen.reset();
-				if (kind != 0) {
-					logger::warn("[FG] {} is not available on this GPU/system; falling back to FSR FG", kFrameGenNames[kind]);
-					auto& status = Config::GetStatus();
-					std::scoped_lock lock(status.mutex);
-					status.backendNotes += std::string(kFrameGenNames[kind]) + " is not available on this GPU; using FSR FG instead.\n";
-				}
+				return nullptr;
 			}
-			if (kind == 0)
-				break;
+			activeKind = 0;
+		} else {
+			// The chosen generator first; if it cannot run on this GPU, fall back to FSR FG.
+			for (const std::uint32_t kind : { requested, 0u }) {
+				if (created || (kind == 0 && requested == 0 && frameGen))
+					break;
+				frameGen = MakeFrameGen(kind);
+				if (!frameGen)
+					continue;
+				// DLSS-G builds its swap chain through Streamline and needs the proxy queue; FSR FG and XeFG
+				// hand the queue straight to DXGI, which must get the real one.
+				winrt::com_ptr<ID3D12CommandQueue> swapQueue;
+				if (kind == 2)
+					swapQueue.copy_from(Interop::Queue());
+				else
+					swapQueue = Interop::NativeQueue();
+				if (!swapQueue) {
+					logger::error("[FG] No D3D12 queue for the swap chain");
+					frameGen.reset();
+					return nullptr;
+				}
+				logger::info("[FG] {}: swap chain queue {}", kFrameGenNames[kind], swapQueue.get() == Interop::Queue() ? "direct" : "native (Streamline proxy bypassed)");
+				created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);
+				if (created)
+					activeKind = kind;
+				if (!created) {
+					frameGen.reset();
+					if (kind != 0) {
+						logger::warn("[FG] {} is not available on this GPU/system; falling back to FSR FG", kFrameGenNames[kind]);
+						auto& status = Config::GetStatus();
+						std::scoped_lock lock(status.mutex);
+						status.backendNotes += std::string(kFrameGenNames[kind]) + " is not available on this GPU; using FSR FG instead.\n";
+					}
+				}
+				if (kind == 0)
+					break;
+			}
 		}
 		if (!created)
 			return nullptr;
@@ -1897,6 +1974,8 @@ float PS(float4 pos : SV_Position) : SV_Depth
 	void EnsureFrameGen()
 	{
 		if (!dxgiFactory || !window)
+			return;
+		if (OptiScalerBridge::IsActive() || (OptiScalerBridge::WillActivate() && !OptiScalerBridge::IsActive() && !Ffx::HasFrameGeneration()))
 			return;
 		const std::uint32_t wanted = std::min<std::uint32_t>(Config::Get().frameGenBackend.load(), 2u);
 		if (wanted != lastRequestedFg) {

@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.62";
+	inline constexpr const char* kVersion = "2.0.64";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -73,6 +73,7 @@ namespace Config
 		std::atomic<bool> neuralRendering{ false };        // DLSS 5 Neural Rendering on the upscaled frame
 		std::atomic<float> neuralRenderingIntensity{ 1.0f };
 		std::atomic<bool> spoofNvidia{ false };            // report the GPU as NVIDIA to other components (restart)
+		std::atomic<bool> optiScaler{ false };             // load Data\OptiScaler\OptiScaler.asi and hand off swap chain (restart)
 
 		// Performance overlay ("watermark") and diagnostics. Each item is shown on its own.
 		std::atomic<bool> showOverlay{ false };
@@ -117,6 +118,8 @@ namespace Config
 		std::string frameGenState = "not started";              // what FG is doing right now and why
 		std::uint32_t vendorId = 0;                             // 0x1002 AMD, 0x10DE NVIDIA, 0x8086 Intel
 		bool streamlineLoaded = false;                          // NVIDIA Streamline initialised at startup
+		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
+		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
 		std::string upscalerRequested, frameGenRequested;       // what the settings asked for
 		std::uint32_t frameGenMaxGenerated = 1;                 // frames the active generator can add per real one
 		std::uint32_t frameGenKind = 0;                         // 0 FSR FG, 1 XeFG, 2 DLSS-G (what actually runs)
@@ -152,6 +155,7 @@ namespace Config
 		std::uint32_t frameGenBackend = 0;
 		std::uint32_t upscalerBackend = 0;
 		bool spoofNvidia = false;
+		bool optiScaler = false;
 		bool replaceSwapChain = true;
 		bool renderSmallerWithEnb = false;
 		std::uint32_t enbQuality = 1;

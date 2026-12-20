@@ -7,6 +7,7 @@
 #include "Diagnostics.h"
 #include "Ffx.h"
 #include "NeuralRendering.h"
+#include "OptiScalerBridge.h"
 #include "Game.h"
 #include "Hooks.h"
 #include "Interop.h"
@@ -696,7 +697,15 @@ float main(VSOut i) : SV_TARGET
 
 		bool CanUpscale()
 		{
-			return Interop::IsReady() && !d3d11Failed && (failedKindMask & 1u) == 0;
+			if (!Interop::IsReady() || d3d11Failed || (failedKindMask & 1u) != 0)
+				return false;
+			if (OptiScalerBridge::WillActivate() && !Ffx::IsLoaded()) {
+				const std::uint32_t wanted = EnbPresent() ? std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u)
+				                                          : std::min<std::uint32_t>(Config::Get().upscalerBackend.load(), 2u);
+				if (wanted == 0u)
+					return false;  // deferred Ffx::Load() failed; don't shrink/jitter when FSR is selected
+			}
+			return true;
 		}
 
 		// ---- passes --------------------------------------------------------------------------
@@ -1210,7 +1219,7 @@ float main(VSOut i) : SV_TARGET
 
 	void InstallHooks()
 	{
-		upscalingAtStartup = Ffx::IsLoaded();  // independent of the setting: upscaling switches on and off live
+		upscalingAtStartup = Ffx::IsLoaded() || OptiScalerBridge::WillActivate();  // independent of the setting: upscaling switches on and off live
 		const bool ae = REL::Module::IsAE();
 		const bool gog = !GetModuleHandleW(L"steam_api64.dll");
 

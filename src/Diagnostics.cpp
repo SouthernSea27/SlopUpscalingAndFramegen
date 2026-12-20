@@ -6,6 +6,7 @@
 #include "EnbBridge.h"
 #include "Game.h"
 #include "Interop.h"
+#include "OptiScalerBridge.h"
 #include "Overlay.h"
 
 #include <deque>
@@ -614,8 +615,12 @@ namespace Diagnostics
 			add("DynamicShaderFrameGen", "Frame generation + upscaling", fgEffect, true);
 		if (Loaded(L"SkyrimUpscaler.dll"))
 			add("Skyrim Upscaler (PureDark)", "Frame generation + upscaling", fgEffect, true);
-		if (Loaded(L"OptiScaler.dll"))
-			add("OptiScaler", "Frame generation + upscaling", fgEffect, true);
+		if (Loaded(L"OptiScaler.dll") || Loaded(L"OptiScaler.asi")) {
+			if (OptiScalerBridge::WillActivate())
+				add("OptiScaler", "Info", "Running via OptiScaler passthrough mode (plain D3D12 swap chain).", false);
+			else
+				add("OptiScaler", "Frame generation + upscaling", fgEffect, true);
+		}
 
 		// Upscalers / TAA replacements.
 		if (Loaded(L"ENBAntiAliasing.dll"))

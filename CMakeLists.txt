@@ -40,6 +40,7 @@ add_library(${PROJECT_NAME} SHARED
 	src/Overlay.cpp
 	src/Diagnostics.cpp
 	src/EnbBridge.cpp
+	src/OptiScalerBridge.cpp
 )
 
 target_precompile_headers(${PROJECT_NAME} PRIVATE include/PCH.h)

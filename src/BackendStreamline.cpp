@@ -26,6 +26,7 @@
 
 #include "BackendStreamline.h"
 #include "Config.h"
+#include "OptiScalerBridge.h"
 
 // sl_pcl.h does `using to_underlying = std::to_underlying;` when __cplusplus == 202302L, which is ill-formed
 // (alias of a function template). Present the SDK headers with a C++20 value and restore afterwards.
@@ -839,7 +840,9 @@ namespace Backends
 			pluginPaths[0] = pluginDir.c_str();
 			logDir = SKSE::log::log_directory().value_or(std::filesystem::path()).wstring();
 
-			static const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+			static const sl::Feature featuresAll[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+			static const sl::Feature featuresNoFg[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL };
+			const bool skipDlssg = OptiScalerBridge::IsActive();
 
 			sl::Preferences pref{};
 			pref.showConsole = false;
@@ -851,8 +854,8 @@ namespace Backends
 			pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eDisableDebugText |
 			             sl::PreferenceFlags::eUseManualHooking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 			// No OTA downloads, only the shipped plugins.
-			pref.featuresToLoad = features;
-			pref.numFeaturesToLoad = static_cast<std::uint32_t>(std::size(features));
+			pref.featuresToLoad = skipDlssg ? featuresNoFg : featuresAll;
+			pref.numFeaturesToLoad = static_cast<std::uint32_t>(skipDlssg ? std::size(featuresNoFg) : std::size(featuresAll));
 			pref.applicationId = 0;
 			pref.engine = sl::EngineType::eCustom;
 			pref.engineVersion = "1.0.0";
@@ -951,7 +954,10 @@ namespace Backends
 				}
 			};
 			check(sl::kFeatureDLSS, "DLSS", supportDlss);
-			check(sl::kFeatureDLSS_G, "DLSS-G", supportDlssg);
+			if (!OptiScalerBridge::IsActive())
+				check(sl::kFeatureDLSS_G, "DLSS-G", supportDlssg);
+			else
+				supportDlssg = false;
 			check(sl::kFeatureReflex, "Reflex", supportReflex);
 			check(sl::kFeaturePCL, "PCL", supportPcl);
 

@@ -47,6 +47,8 @@ namespace Interop
 	ID3D12CommandQueue* Queue();
 	// The queue without any Streamline proxy, for swap chains Streamline does not own.
 	winrt::com_ptr<ID3D12CommandQueue> NativeQueue();
+	// Fresh post-OptiScaler DXGI factory (non-null only when OptiScaler passthrough is active).
+	winrt::com_ptr<IDXGIFactory4> FreshFactory();
 
 	// Hands the D3D11 work recorded so far to the D3D12 queue (signal + flush + GPU wait).
 	void D3D11ToD3D12();

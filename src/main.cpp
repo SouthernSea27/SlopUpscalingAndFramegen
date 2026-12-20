@@ -7,6 +7,7 @@
 #include "EnbBridge.h"
 #include "Ffx.h"
 #include "Interop.h"
+#include "OptiScalerBridge.h"
 #include "Spoof.h"
 #include "SwapChain.h"
 #include "Upscaler.h"
@@ -73,13 +74,18 @@ namespace
 
 		// The proxy is created whenever frame generation is possible at all, so the frame generation
 		// toggle, 'Allow in menus' and 'Allow below 120 Hz' all apply live.
-		bool proxy = Ffx::HasFrameGeneration();
+		const bool optiWillActivate = OptiScalerBridge::WillActivate();
+		bool proxy = optiWillActivate || Ffx::HasFrameGeneration();
 		std::string reason;
-		if (!Ffx::HasFrameGeneration())
+		if (!optiWillActivate && !Ffx::HasFrameGeneration())
 			reason = "AMD frame generation runtime not found";
 		if (proxy && !settings.replaceSwapChain.load()) {
-			proxy = false;
-			reason = "'Replace swap chain' is off (ENB/ReShade keep the swap chain; upscaling still works)";
+			if (optiWillActivate) {
+				logger::info("[OptiScaler] Forcing D3D12 swap chain proxy on despite ReplaceSwapChain=false");
+			} else {
+				proxy = false;
+				reason = "'Replace swap chain' is off (ENB/ReShade keep the swap chain; upscaling still works)";
+			}
 		}
 		if (proxy && !a_desc->Windowed) {
 			proxy = false;
@@ -382,7 +388,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 2, 0, 62, 0 },
+	.Version = REL::Version{ 2, 0, 64, 0 },
 	.Name = "Slop Upscaling and Framegen"sv,
 	.Author = "Tester"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -403,11 +409,13 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	Config::Load();
 	if (Config::Get().spoofNvidia.load())
 		Spoof::Install();
-	Ffx::Load();
-	{
+	if (!OptiScalerBridge::WillActivate()) {
+		Ffx::Load();
 		auto& status = Config::GetStatus();
 		std::scoped_lock lock(status.mutex);
 		status.ffxLoaded = Ffx::IsLoaded();
+	} else {
+		logger::info("[OptiScaler] Deferring Ffx::Load() until after OptiScaler loads in Interop::Init()");
 	}
 
 	SKSE::AllocTrampoline(512);

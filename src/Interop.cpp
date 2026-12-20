@@ -3,6 +3,8 @@
 #include "BackendStreamline.h"
 #include "Backends.h"
 #include "Config.h"
+#include "Ffx.h"
+#include "OptiScalerBridge.h"
 
 #include <d3dx12/d3dx12.h>
 
@@ -14,6 +16,7 @@ namespace Interop
 		winrt::com_ptr<ID3D11DeviceContext4> context11;
 		winrt::com_ptr<ID3D12Device> device12;
 		winrt::com_ptr<ID3D12CommandQueue> queue;
+		winrt::com_ptr<IDXGIFactory4> freshFactory;
 		winrt::com_ptr<ID3D11Fence> fence11;
 		winrt::com_ptr<ID3D12Fence> fence12;
 		std::uint64_t fenceValue = 0;
@@ -74,12 +77,47 @@ namespace Interop
 				status.vendorId = adapterDesc.VendorId;
 			}
 
+			// Optional OptiScaler passthrough: load right before Streamline / D3D12 device creation
+			// so OptiScaler's D3D12/DXGI/LoadLibrary hooks see our device, fresh factory, and upscalers.
+			const bool optiWillActivate = OptiScalerBridge::WillActivate();
+			const bool optiActive = OptiScalerBridge::LoadIfEnabled();
+			if (optiWillActivate) {
+				Ffx::Load();
+				auto& status = Config::GetStatus();
+				std::scoped_lock lock(status.mutex);
+				status.ffxLoaded = Ffx::IsLoaded();
+				if (!Ffx::IsLoaded()) {
+					logger::warn("[FFX] Deferred Ffx::Load() failed in OptiScaler mode; XeSS input only");
+					status.backendNotes += "FSR runtime failed to load (XeSS input only)\n";
+				}
+			}
+
+			winrt::com_ptr<IDXGIAdapter> d3d12Adapter = adapter;
+			if (optiActive) {
+				// Create a fresh DXGI factory *after* OptiScaler loaded (outside Streamline's proxy)
+				// so OptiScaler's CreateDXGIFactory* / CreateSwapChainForHwnd hooks see our swap chain.
+				using CreateDXGIFactory2_t = HRESULT(WINAPI*)(UINT, REFIID, void**);
+				HMODULE dxgiMod = GetModuleHandleW(L"dxgi.dll");
+				if (!dxgiMod)
+					dxgiMod = LoadLibraryW(L"dxgi.dll");
+				auto createFactory2 = dxgiMod ? reinterpret_cast<CreateDXGIFactory2_t>(GetProcAddress(dxgiMod, "CreateDXGIFactory2")) : nullptr;
+				if (createFactory2 && SUCCEEDED(createFactory2(0, IID_PPV_ARGS(freshFactory.put()))) && freshFactory) {
+					winrt::com_ptr<IDXGIAdapter> matched;
+					if (SUCCEEDED(freshFactory->EnumAdapterByLuid(adapterDesc.AdapterLuid, IID_PPV_ARGS(matched.put()))) && matched)
+						d3d12Adapter = matched;
+					logger::info("[OptiScaler] Created fresh post-load DXGI factory for D3D12 device and swap chain");
+				} else {
+					logger::warn("[OptiScaler] Could not create fresh DXGI factory; falling back to adapter parent factory");
+				}
+			}
+
 			// Streamline (DLSS, DLSS-G, Reflex) must be initialised before the device exists, then
 			// wraps it. Every later D3D12 object (queue included) is created through the wrapper.
 			// Only load it when an NVIDIA backend is selected: its proxies must never reach the AMD/Intel
 			// paths (a proxy queue inside a DXGI swap chain crashes in D3D12Core on the first Present).
 			auto& cfg = Config::Get();
-			const bool wantStreamline = cfg.upscalerBackend.load() == 2 || cfg.frameGenBackend.load() == 2;
+			const bool wantStreamline = optiActive ? (cfg.upscalerBackend.load() == 2)
+			                                       : (cfg.upscalerBackend.load() == 2 || cfg.frameGenBackend.load() == 2);
 			const bool streamline = wantStreamline && Backends::InitStreamline();
 			{
 				auto& status = Config::GetStatus();
@@ -88,7 +126,20 @@ namespace Interop
 			}
 			if (!wantStreamline)
 				logger::info("[SL] Not loaded (no NVIDIA backend selected; choose DLSS / DLSS-G and restart to use it)");
-			winrt::check_hresult(D3D12CreateDevice(adapter.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device12.put())));
+			if (optiActive) {
+				// Resolve D3D12CreateDevice dynamically *after* OptiScaler loaded.
+				using D3D12CreateDevice_t = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+				HMODULE d3d12Mod = GetModuleHandleW(L"d3d12.dll");
+				if (!d3d12Mod)
+					d3d12Mod = LoadLibraryW(L"d3d12.dll");
+				auto createDev12 = d3d12Mod ? reinterpret_cast<D3D12CreateDevice_t>(GetProcAddress(d3d12Mod, "D3D12CreateDevice")) : nullptr;
+				if (createDev12)
+					winrt::check_hresult(createDev12(d3d12Adapter.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device12.put())));
+				else
+					winrt::check_hresult(D3D12CreateDevice(d3d12Adapter.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device12.put())));
+			} else {
+				winrt::check_hresult(D3D12CreateDevice(adapter.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device12.put())));
+			}
 			if (streamline && Backends::StreamlineReady()) {
 				ID3D12Device* raw = device12.detach();
 				Backends::StreamlineUpgrade(reinterpret_cast<void**>(&raw));  // proxy takes over our reference
@@ -162,6 +213,11 @@ namespace Interop
 		if (auto native = Backends::StreamlineNative(queue.get()))
 			native->QueryInterface(IID_PPV_ARGS(result.put()));
 		return result;
+	}
+
+	winrt::com_ptr<IDXGIFactory4> FreshFactory()
+	{
+		return freshFactory;
 	}
 
 	void D3D11ToD3D12()

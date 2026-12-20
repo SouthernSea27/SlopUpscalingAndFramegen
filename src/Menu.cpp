@@ -38,9 +38,9 @@ namespace Menu
 		// Snapshot of the status, so the mutex is not held across ImGui calls.
 		struct StatusCopy
 		{
-			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer;
+			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus;
 			std::vector<std::string> versions;
-			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
 			double refresh = 0.0;
@@ -65,6 +65,8 @@ namespace Menu
 			c.proxyActive = st.proxyActive;
 			c.generating = st.frameGenerationRunning;
 			c.streamlineLoaded = st.streamlineLoaded;
+			c.optiScalerLoaded = st.optiScalerLoaded;
+			c.optiScalerStatus = st.optiScalerStatus;
 			c.enb = st.enbDetected;
 			c.presentUpscaling = st.presentUpscaling;
 			c.antiLag2 = st.antiLag2Available;
@@ -197,6 +199,8 @@ namespace Menu
 				pending.push_back(std::format("Texture sharpening: {}", s.enbTextureSharpening.load() ? "on" : "off"));
 			if (s.spoofNvidia.load() != start.spoofNvidia)
 				pending.push_back(std::format("GPU spoof: {}", s.spoofNvidia.load() ? "on" : "off"));
+			if (s.optiScaler.load() != start.optiScaler)
+				pending.push_back(std::format("OptiScaler passthrough: {}", s.optiScaler.load() ? "on" : "off"));
 			if (s.upscalerBackend.load() == 2 && !a_st.streamlineLoaded && start.upscalerBackend != 2)
 				pending.push_back("DLSS upscaler (NVIDIA Streamline loads at startup)");
 			if (pending.empty())
@@ -282,6 +286,8 @@ namespace Menu
 				"Replaces Skyrim's built-in TAA with the selected upscaler.");
 
 			if (s.upscaling.load()) {
+				if (a_st.optiScalerLoaded)
+					ImGui::TextColored(kBlue, "OptiScaler active: this upscaler selects OptiScaler's INPUT (choose the output upscaler inside OptiScaler's overlay).");
 				if (a_st.enb) {
 					OptionCombo("Upscaler##enb", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false,
 						"AMD FSR (FSR 3/4) or Intel XeSS. Switches live.");
@@ -337,13 +343,17 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("Frame Generation");
-			ImGui::BeginDisabled(!a_st.proxyActive);
+			const bool fgHandledByOpti = a_st.optiScalerLoaded;
+			if (fgHandledByOpti)
+				ImGui::TextColored(kBlue, "Handled by OptiScaler (FPS readout shows base FPS, not OptiFG output).");
+			ImGui::BeginDisabled(!a_st.proxyActive || fgHandledByOpti);
 			BoolRow("Enable frame generation", s.frameGeneration, false,
 				"Generates intermediate frames to multiply displayed smoothness.");
 			ImGui::EndDisabled();
 			if (!a_st.proxyActive)
 				ImGui::TextColored(kRed, "Unavailable this session: %s", a_st.frameGenState.c_str());
 
+			ImGui::BeginDisabled(fgHandledByOpti);
 			const bool nv = NvidiaUsable(a_st);
 			OptionCombo("Frame generator", s.frameGenBackend,
 				{ { "AMD FSR FG (any GPU, 2x)" },
@@ -372,6 +382,23 @@ namespace Menu
 					ImGui::EndCombo();
 				}
 				Hint("Total frames displayed per real rendered frame (2x = 1 generated, 3x = 2, 4x = 3).");
+			}
+			ImGui::EndDisabled();
+
+			ImGui::Spacing();
+			ImGui::SeparatorText("OptiScaler");
+			BoolRow("Enable OptiScaler", s.optiScaler, true,
+				"Loads Data\\OptiScaler\\OptiScaler.asi (rename OptiScaler's DLL to OptiScaler.asi) and hands off a plain D3D12 swap chain\n"
+				"so OptiScaler owns both upscaling and frame generation. Press Insert in-game (or ShortcutKey in OptiScaler.ini).");
+			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
+			if (optiChanged) {
+				ImGui::TextColored(kYellow, "OptiScaler: restart required (currently: %s)", a_st.optiScalerStatus.c_str());
+			} else if (a_st.optiScalerLoaded) {
+				ImGui::TextColored(kGreen, "OptiScaler: %s", a_st.optiScalerStatus.c_str());
+			} else if (s.optiScaler.load()) {
+				ImGui::TextColored(kYellow, "OptiScaler: %s", a_st.optiScalerStatus.c_str());
+			} else {
+				ImGui::TextColored(kGrey, "OptiScaler: off (place OptiScaler.asi + OptiScaler.ini in Data\\OptiScaler\\)");
 			}
 
 			ImGui::Spacing();

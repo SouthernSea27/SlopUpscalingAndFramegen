@@ -61,6 +61,14 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
   frame generation runs on the finished image. [FrameGeneration] ReplaceSwapChain=false leaves the swap
   chain to them (upscaling only).
 
+## Using with OptiScaler (Optional)
+- OptiScaler is **not** bundled; download it separately.
+- Place OptiScaler's files in `Data\OptiScaler\` (directly or as a regular MO2 mod) and rename OptiScaler's DLL to **`OptiScaler.asi`** (documented non-proxy mode; `OptiScaler.dll` is a warned fallback).
+- Enable **OptiScaler** in the in-game menu (or `[OptiScaler] Enabled=true` in `FSR4Standalone.ini`) and restart Skyrim.
+- While active, this plugin creates a plain D3D12 swap chain (disabling its own FSR FG / XeFG / DLSS-G) and feeds D3D12 upscaling inputs (FSR / XeSS) to OptiScaler. The plugin's upscaler setting selects OptiScaler's **input**; choose the **output** upscaler and OptiFG inside OptiScaler's overlay (`Insert`, configurable via `ShortcutKey` in `OptiScaler.ini`).
+- Keep only one FPS limiter / latency tool active (do not stack the plugin's FPS cap with OptiScaler / Fakenvapi / Anti-Lag 2).
+- **RDNA 2 note:** OptiScaler releases do not bundle FSR 4 INT8; on RX 6000 GPUs, the plugin's own built-in FSR 4 path remains the better default unless you place the INT8 upscaler DLL in `Data\OptiScaler\`.
+
 Build: `build.bat` on the dev VM (VS 2022 Build Tools, vcpkg at C:\vcpkg). Output: C:\dev\_build\FSR4Standalone\dist.
 Dependencies: `fetch_deps.bat` downloads NVIDIA Streamline 2.14.16 to C:\dev\_deps; XeSS 3 comes from C:\dev\xess.
 Release zips: `package.bat` -> C:\dev\_releases\FSR4Standalone (main mod zip, optional `.pdb` symbols zip for crash reports, and source zip). The two large AMD DLLs come from the local FidelityFX SDK 2.4.0.

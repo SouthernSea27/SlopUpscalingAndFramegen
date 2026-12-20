@@ -1,0 +1,28 @@
+#pragma once
+// Optional OptiScaler passthrough loader (Data\OptiScaler\OptiScaler.asi or fallback OptiScaler.dll).
+// When enabled at startup and present, loads OptiScaler right before D3D12 device creation so
+// OptiScaler sees a clean native D3D12 device, fresh DXGI factory, and plain passthrough swap chain.
+
+#include <string>
+
+namespace OptiScalerBridge
+{
+	// Shared pre-init check (evaluated once after Config::Load()).
+	// True only when Config::Startup().optiScaler is true AND either an existing OptiScaler
+	// module is already loaded in the process or Data\OptiScaler\OptiScaler.asi|.dll exists on disk.
+	bool WillActivate();
+
+	// Loads Data\OptiScaler\OptiScaler.asi (or fallback .dll) if WillActivate() is true and no
+	// existing OptiScaler instance is already loaded. Safe to call repeatedly.
+	bool LoadIfEnabled();
+
+	// True once OptiScaler is active in this session (loaded by us or already loaded from game root).
+	bool IsActive();
+
+	// One-time late check (~present 60): inspects Present (and optional fresh factory) jump targets
+	// to verify OptiScaler actually hooked the swap chain, updating status/log if not.
+	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory = nullptr);
+
+	// Human-readable status for the menu and logs.
+	std::string StatusText();
+}

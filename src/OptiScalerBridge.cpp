@@ -1,0 +1,406 @@
+#include "OptiScalerBridge.h"
+
+#include "Config.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <cwctype>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <mutex>
+#include <vector>
+
+namespace OptiScalerBridge
+{
+	namespace
+	{
+		std::mutex g_mutex;
+		bool g_checked = false;
+		bool g_willActivate = false;
+		bool g_loadAttempted = false;
+		bool g_active = false;
+		bool g_existingFound = false;
+		bool g_isDllFallback = false;
+		bool g_hookVerified = false;
+		HMODULE g_module = nullptr;
+		std::wstring g_candidatePath;
+		std::string g_candidateFilename;
+		std::string g_existingName;
+		std::string g_statusText = "off";
+
+		std::wstring ExeDirectory()
+		{
+			wchar_t buf[MAX_PATH]{};
+			const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+			if (!n || n >= MAX_PATH)
+				return {};
+			std::wstring dir(buf, n);
+			const auto slash = dir.find_last_of(L"\\/");
+			return slash == std::wstring::npos ? std::wstring() : dir.substr(0, slash + 1);
+		}
+
+		std::wstring LowerW(std::wstring a_s)
+		{
+			std::ranges::transform(a_s, a_s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+			return a_s;
+		}
+
+		std::string LowerA(std::string a_s)
+		{
+			std::ranges::transform(a_s, a_s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return a_s;
+		}
+
+		std::string QueryProductName(const std::wstring& a_path)
+		{
+			DWORD handle = 0;
+			const DWORD size = GetFileVersionInfoSizeW(a_path.c_str(), &handle);
+			if (!size)
+				return {};
+			std::vector<std::uint8_t> data(size);
+			if (!GetFileVersionInfoW(a_path.c_str(), 0, size, data.data()))
+				return {};
+			struct Translation
+			{
+				WORD language, codePage;
+			}* translation = nullptr;
+			UINT len = 0;
+			if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translation), &len) || !translation)
+				return {};
+			const auto key = std::format(L"\\StringFileInfo\\{:04x}{:04x}\\ProductName", translation->language, translation->codePage);
+			wchar_t* value = nullptr;
+			if (!VerQueryValueW(data.data(), key.c_str(), reinterpret_cast<void**>(&value), &len) || !value)
+				return {};
+			return stl::utf16_to_utf8(value).value_or("");
+		}
+
+		bool HasOptiScalerExport(HMODULE a_mod)
+		{
+			if (!a_mod)
+				return false;
+			// Known exports present in OptiScaler builds (never exported by ReShade or generic ASI loaders).
+			static constexpr std::array<const char*, 4> kExports = {
+				"OptiScaler_Init",
+				"NVSDK_NGX_D3D12_Init",
+				"NVSDK_NGX_D3D12_Init_Ext",
+				"NVSDK_NGX_D3D12_CreateFeature",
+			};
+			for (const char* sym : kExports) {
+				if (GetProcAddress(a_mod, sym) != nullptr)
+					return true;
+			}
+			return false;
+		}
+
+		bool HasSiblingOptiScalerFile(const std::filesystem::path& a_dir)
+		{
+			std::error_code ec;
+			return std::filesystem::exists(a_dir / L"OptiScaler.ini", ec) ||
+			       std::filesystem::exists(a_dir / L"OptiScaler.log", ec);
+		}
+
+		std::filesystem::path CanonicalOrLexical(const std::filesystem::path& a_path)
+		{
+			std::error_code ec;
+			auto c = std::filesystem::weakly_canonical(a_path, ec);
+			return ec ? a_path.lexically_normal() : c;
+		}
+
+		// Validates that a_path is a readable 64-bit PE DLL without loading it.
+		bool IsValidPe64Dll(const std::wstring& a_path)
+		{
+			std::ifstream f(std::filesystem::path(a_path), std::ios::binary);
+			if (!f.is_open())
+				return false;
+			IMAGE_DOS_HEADER dos{};
+			if (!f.read(reinterpret_cast<char*>(&dos), sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE)
+				return false;
+			if (dos.e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) || dos.e_lfanew > 0x1000000)
+				return false;
+			f.seekg(dos.e_lfanew, std::ios::beg);
+			DWORD sig = 0;
+			IMAGE_FILE_HEADER fh{};
+			if (!f.read(reinterpret_cast<char*>(&sig), sizeof(sig)) || sig != IMAGE_NT_SIGNATURE)
+				return false;
+			if (!f.read(reinterpret_cast<char*>(&fh), sizeof(fh)))
+				return false;
+			return fh.Machine == IMAGE_FILE_MACHINE_AMD64 && (fh.Characteristics & IMAGE_FILE_DLL) != 0;
+		}
+
+		bool IsReadableMemory(const void* a_addr, std::size_t a_size)
+		{
+			if (!a_addr)
+				return false;
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (!VirtualQuery(a_addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+				return false;
+			const DWORD p = mbi.Protect & 0xFF;
+			const bool readable = p == PAGE_READONLY || p == PAGE_READWRITE || p == PAGE_WRITECOPY ||
+			                      p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
+			if (!readable)
+				return false;
+			const auto base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+			const auto ptr = reinterpret_cast<std::uintptr_t>(a_addr);
+			return ptr >= base && (ptr + a_size) <= (base + mbi.RegionSize);
+		}
+
+		// Follows up to 2 x64 trampoline jumps (E9 rel32, FF 25 [rip+disp32], or 48 B8 imm64 FF E0)
+		// to resolve the module that actually owns a vtable slot.
+		HMODULE ResolveTargetModule(const void* a_fn)
+		{
+			const auto* p = static_cast<const std::uint8_t*>(a_fn);
+			for (int hop = 0; hop < 2 && p; ++hop) {
+				if (!IsReadableMemory(p, 12))
+					break;
+				if (p[0] == 0xE9) {
+					std::int32_t rel = 0;
+					std::memcpy(&rel, p + 1, sizeof(rel));
+					p = p + 5 + rel;
+				} else if (p[0] == 0xFF && p[1] == 0x25) {
+					std::int32_t disp = 0;
+					std::memcpy(&disp, p + 2, sizeof(disp));
+					const auto* slot = p + 6 + disp;
+					if (!IsReadableMemory(slot, sizeof(void*)))
+						break;
+					const void* target = nullptr;
+					std::memcpy(&target, slot, sizeof(target));
+					p = static_cast<const std::uint8_t*>(target);
+				} else if (p[0] == 0x48 && p[1] == 0xB8 && p[10] == 0xFF && p[11] == 0xE0) {
+					const void* target = nullptr;
+					std::memcpy(&target, p + 2, sizeof(target));
+					p = static_cast<const std::uint8_t*>(target);
+				} else {
+					break;
+				}
+			}
+			HMODULE mod = nullptr;
+			if (p) {
+				GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					reinterpret_cast<LPCWSTR>(p), &mod);
+			}
+			return mod;
+		}
+
+		// Detects an already-loaded OptiScaler instance (either as OptiScaler.asi/.dll or as a
+		// root-folder proxy DLL). Filename alone is never sufficient for proxy DLL names:
+		// any 2 of 3 signals (ProductName, known export, sibling OptiScaler.ini/.log) must match.
+		bool DetectExistingLocked(const std::wstring& a_dataOptiDir, std::string& a_outName, HMODULE& a_outMod)
+		{
+			const auto dataOptiCanon = CanonicalOrLexical(a_dataOptiDir);
+
+			// 1. Direct OptiScaler.asi / OptiScaler.dll already loaded in the process.
+			for (const wchar_t* name : { L"OptiScaler.asi", L"OptiScaler.dll" }) {
+				HMODULE mod = GetModuleHandleW(name);
+				if (!mod)
+					continue;
+				wchar_t path[MAX_PATH]{};
+				if (!GetModuleFileNameW(mod, path, MAX_PATH))
+					continue;
+				const auto modDir = CanonicalOrLexical(std::filesystem::path(path).parent_path());
+				const auto fileUtf8 = stl::utf16_to_utf8(std::filesystem::path(path).filename().wstring()).value_or("OptiScaler");
+				if (LowerW(modDir.wstring()) == LowerW(dataOptiCanon.wstring()))
+					a_outName = "Data\\OptiScaler\\" + fileUtf8;
+				else
+					a_outName = fileUtf8;
+				a_outMod = mod;
+				return true;
+			}
+
+			// 2. Non-System32 proxy DLLs: require any 2 of 3 signals (filename alone is never sufficient).
+			wchar_t sysDir[MAX_PATH]{};
+			const bool haveSys = GetSystemDirectoryW(sysDir, MAX_PATH) != 0;
+			const std::size_t sysLen = haveSys ? wcslen(sysDir) : 0;
+
+			static constexpr std::array<const wchar_t*, 7> kProxyNames = {
+				L"dxgi.dll", L"version.dll", L"winmm.dll", L"d3d12.dll",
+				L"dbghelp.dll", L"wininet.dll", L"winhttp.dll"
+			};
+			for (const wchar_t* proxy : kProxyNames) {
+				HMODULE mod = GetModuleHandleW(proxy);
+				if (!mod)
+					continue;
+				wchar_t path[MAX_PATH]{};
+				if (!GetModuleFileNameW(mod, path, MAX_PATH))
+					continue;
+				if (haveSys && _wcsnicmp(path, sysDir, sysLen) == 0)
+					continue;
+
+				int signals = 0;
+				const std::string product = QueryProductName(path);
+				if (LowerA(product).find("optiscaler") != std::string::npos)
+					++signals;
+				if (HasOptiScalerExport(mod))
+					++signals;
+				if (HasSiblingOptiScalerFile(std::filesystem::path(path).parent_path()))
+					++signals;
+
+				if (signals >= 2) {
+					a_outName = stl::utf16_to_utf8(proxy).value_or("proxy");
+					a_outMod = mod;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		void PublishStatus(bool a_loaded, const std::string& a_text)
+		{
+			g_statusText = a_text;
+			auto& st = Config::GetStatus();
+			std::scoped_lock lock(st.mutex);
+			st.optiScalerLoaded = a_loaded;
+			st.optiScalerStatus = a_text;
+		}
+	}
+
+	bool WillActivate()
+	{
+		std::scoped_lock lock(g_mutex);
+		if (g_checked)
+			return g_willActivate;
+		g_checked = true;
+
+		if (!Config::Startup().optiScaler) {
+			PublishStatus(false, "off");
+			g_willActivate = false;
+			return false;
+		}
+
+		const std::wstring exeDir = ExeDirectory();
+		const std::wstring optiDir = exeDir + L"Data\\OptiScaler\\";
+
+		if (DetectExistingLocked(optiDir, g_existingName, g_module)) {
+			g_existingFound = true;
+			g_willActivate = true;
+			logger::info("[OptiScaler] Existing instance already loaded ({}); will use passthrough swap chain", g_existingName);
+			return true;
+		}
+
+		std::error_code ec;
+		const std::wstring asiPath = optiDir + L"OptiScaler.asi";
+		const std::wstring dllPath = optiDir + L"OptiScaler.dll";
+		auto tryCandidate = [&](const std::wstring& a_path, const char* a_name, bool a_fallback) -> bool {
+			if (!std::filesystem::exists(a_path, ec))
+				return false;
+			if (!IsValidPe64Dll(a_path)) {
+				const std::string msg = std::format("{} is not a valid 64-bit DLL", a_name);
+				PublishStatus(false, msg);
+				logger::warn("[OptiScaler] {}; running normally without OptiScaler", msg);
+				return false;
+			}
+			g_candidatePath = a_path;
+			g_candidateFilename = a_name;
+			g_isDllFallback = a_fallback;
+			g_willActivate = true;
+			return true;
+		};
+		if (tryCandidate(asiPath, "OptiScaler.asi", false))
+			return true;
+		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos) {
+			g_willActivate = false;
+			return false;
+		}
+		if (tryCandidate(dllPath, "OptiScaler.dll", true))
+			return true;
+		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos) {
+			g_willActivate = false;
+			return false;
+		}
+
+		PublishStatus(false, "Data\\OptiScaler\\OptiScaler.asi not found");
+		logger::warn("[OptiScaler] Enabled in settings, but neither Data\\OptiScaler\\OptiScaler.asi nor OptiScaler.dll was found; running normally without OptiScaler");
+		g_willActivate = false;
+		return false;
+	}
+
+	bool LoadIfEnabled()
+	{
+		if (!WillActivate())
+			return false;
+
+		std::scoped_lock lock(g_mutex);
+		if (g_loadAttempted)
+			return g_active;
+		g_loadAttempted = true;
+
+		if (g_existingFound) {
+			g_active = true;
+			const std::string msg = std::format("already loaded by game folder ({})", g_existingName);
+			PublishStatus(true, msg);
+			logger::info("[OptiScaler] Using existing instance: {}", msg);
+			return true;
+		}
+
+		if (g_isDllFallback) {
+			logger::warn("[OptiScaler] Loading fallback Data\\OptiScaler\\OptiScaler.dll; renaming to OptiScaler.asi is recommended (documented non-proxy mode)");
+		}
+
+		const std::string pathUtf8 = stl::utf16_to_utf8(g_candidatePath).value_or(g_candidateFilename);
+		logger::info("[OptiScaler] Calling LoadLibraryExW(\"{}\")", pathUtf8);
+		HMODULE mod = LoadLibraryExW(g_candidatePath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+		const DWORD err = mod ? 0 : GetLastError();
+		logger::info("[OptiScaler] LoadLibraryExW returned {} (lastError {})", static_cast<const void*>(mod), err);
+
+		if (!mod) {
+			g_active = false;
+			const std::string msg = std::format("{} found but failed to load (error {}) - running without it; swap chain replacement stays on until restart", g_candidateFilename, err);
+			PublishStatus(false, msg);
+			logger::error("[OptiScaler] {}", msg);
+			return false;
+		}
+
+		g_module = mod;
+		g_active = true;
+		PublishStatus(true, "active (press Insert)");
+		logger::info("[OptiScaler] Loaded {} successfully; passthrough D3D12 swap chain enabled (press Insert for OptiScaler menu)", g_candidateFilename);
+		return true;
+	}
+
+	bool IsActive()
+	{
+		std::scoped_lock lock(g_mutex);
+		return g_active;
+	}
+
+	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory)
+	{
+		std::scoped_lock lock(g_mutex);
+		if (g_hookVerified || !g_active || !g_module)
+			return;
+		g_hookVerified = true;
+
+		bool hooked = false;
+		if (a_swapChain) {
+			auto** vtable = *reinterpret_cast<void***>(a_swapChain);
+			if (IsReadableMemory(vtable, sizeof(void*) * 9)) {
+				// IDXGISwapChain::Present is vtable slot 8.
+				if (ResolveTargetModule(vtable[8]) == g_module)
+					hooked = true;
+			}
+		}
+		if (!hooked && a_factory) {
+			auto** vtable = *reinterpret_cast<void***>(a_factory);
+			if (IsReadableMemory(vtable, sizeof(void*) * 16)) {
+				// IDXGIFactory2::CreateSwapChainForHwnd is vtable slot 15.
+				if (ResolveTargetModule(vtable[15]) == g_module)
+					hooked = true;
+			}
+		}
+
+		if (hooked) {
+			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler");
+		} else {
+			const std::string msg = "loaded but not hooking - check Data\\OptiScaler\\OptiScaler.log";
+			PublishStatus(true, msg);
+			logger::warn("[OptiScaler] {}", msg);
+		}
+	}
+
+	std::string StatusText()
+	{
+		std::scoped_lock lock(g_mutex);
+		return g_statusText;
+	}
+}

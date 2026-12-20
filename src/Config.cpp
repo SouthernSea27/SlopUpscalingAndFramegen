@@ -23,6 +23,7 @@ namespace Config
 			startupValues.frameGenBackend = s.frameGenBackend.load();
 			startupValues.upscalerBackend = s.upscalerBackend.load();
 			startupValues.spoofNvidia = s.spoofNvidia.load();
+			startupValues.optiScaler = s.optiScaler.load();
 			startupValues.replaceSwapChain = s.replaceSwapChain.load();
 			startupValues.renderSmallerWithEnb = s.renderSmallerWithEnb.load();
 			startupValues.enbQuality = s.enbQuality.load();
@@ -167,6 +168,10 @@ namespace Config
 			} else if (sec == "gpu") {
 				if (key == "spoofnvidia") {
 					s.spoofNvidia = ParseBool(a_value, s.spoofNvidia);
+				}
+			} else if (sec == "optiscaler") {
+				if (key == "enabled") {
+					s.optiScaler = ParseBool(a_value, s.optiScaler);
 				}
 			} else if (sec == "framegeneration") {
 				if (key == "enabled") {
@@ -418,6 +423,10 @@ namespace Config
 		  << "; Report the GPU as an NVIDIA RTX 4090 to NVIDIA components only (Streamline, NGX), for use with a\n"
 		  << "; DLSS-on-AMD layer such as DLSS-NR-on-AMD / OptiScaler. Restart required.\n"
 		  << "SpoofNvidia=" << b(s.spoofNvidia) << "\n\n"
+		  << "[OptiScaler]\n"
+		  << "; Load Data\\OptiScaler\\OptiScaler.asi (fallback OptiScaler.dll) and hand off a plain D3D12 swap chain\n"
+		  << "; so OptiScaler can own both upscaling and frame generation (press Insert in-game). Restart required.\n"
+		  << "Enabled=" << b(s.optiScaler) << "\n\n"
 		  << "[Overlay]\n"
 		  << "; Performance overlay. Every Show* line is a separate item. All live.\n"
 		  << "Enabled=" << b(s.showOverlay) << "\n"
