@@ -439,7 +439,9 @@ namespace OptiScalerBridge
 		if (!IsActive())
 			return;
 		std::scoped_lock lock(g_mutex);
-		const std::string msg = "loaded, but the plugin's swap chain could not be created - restart with OptiScaler off (see log)";
+		const std::string msg = g_existingFound
+		                            ? "loaded by game folder, but the plugin's D3D12 path could not be set up - remove OptiScaler from the game folder or turn off 'Replace swap chain' (see log)"
+		                            : "loaded, but the plugin's D3D12 path could not be set up - restart with OptiScaler off (see log)";
 		PublishStatus(true, msg);
 		logger::error("[OptiScaler] {}", msg);
 	}
