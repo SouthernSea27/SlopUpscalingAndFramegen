@@ -1,0 +1,32 @@
+# Build outputs & binaries
+_build/
+build/
+out/
+bin/
+obj/
+x64/
+Release/
+Debug/
+RelWithDebInfo/
+dist/
+
+# Compiled / fetched / third-party binaries
+*.pdb
+*.dll
+*.exe
+*.lib
+*.zip
+*.7z
+*.bsa
+*.vcpkg*
+vcpkg_installed/
+
+# IDE & caches
+.vs/
+.vscode/
+__pycache__/
+*.pyc
+*.log
+*.status
+*.tmp
+*.bak

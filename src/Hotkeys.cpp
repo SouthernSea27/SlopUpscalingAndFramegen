@@ -1,0 +1,200 @@
+#include "Config.h"
+
+#include <unordered_set>
+
+namespace Hotkeys
+{
+	namespace
+	{
+		constexpr std::uint32_t kMouseBase = 0x100;
+		constexpr std::uint32_t kEscape = 0x01;
+
+		void Notify(const char* a_what, bool a_on)
+		{
+			auto text = std::format("FSR4: {} {}", a_what, a_on ? "ON" : "OFF");
+			if (const auto* task = SKSE::GetTaskInterface()) {
+				task->AddTask([text = std::move(text)]() { RE::DebugNotification(text.c_str()); });
+			}
+		}
+
+		class Sink final : public RE::BSTEventSink<RE::InputEvent*>
+		{
+		public:
+			static Sink* GetSingleton()
+			{
+				static Sink s;
+				return std::addressof(s);
+			}
+
+			void BeginCapture(Config::Hotkey* a_target)
+			{
+				std::lock_guard lock(_mutex);
+				_target = a_target;
+				_captured.clear();
+			}
+
+			bool IsCapturing()
+			{
+				std::lock_guard lock(_mutex);
+				return _target != nullptr;
+			}
+
+			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
+			{
+				if (!a_event) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				for (auto* e = *a_event; e; e = e->next) {
+					if (e->GetEventType() != RE::INPUT_EVENT_TYPE::kButton) {
+						continue;
+					}
+					const auto* btn = e->AsButtonEvent();
+					if (!btn) {
+						continue;
+					}
+
+					std::uint32_t code;
+					switch (btn->GetDevice()) {
+					case RE::INPUT_DEVICE::kKeyboard:
+						code = btn->GetIDCode();
+						break;
+					case RE::INPUT_DEVICE::kMouse:
+						if (btn->GetIDCode() >= 8) {  // wheel pseudo-buttons
+							continue;
+						}
+						code = kMouseBase + btn->GetIDCode();
+						break;
+					default:
+						continue;
+					}
+
+					if (btn->IsPressed()) {
+						if (_pressed.insert(code).second) {  // false -> auto-repeat of a held key
+							OnDown(code);
+						}
+					} else {
+						_pressed.erase(code);
+						OnUp();
+					}
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+
+		private:
+			static bool IsHeld(const std::unordered_set<std::uint32_t>& a_set, std::uint32_t a_code)
+			{
+				return a_set.contains(a_code);
+			}
+
+			// True when a_code completes the binding: it is one of the binding's keys and the other is held.
+			bool Matches(const Config::Hotkey& a_hk, std::uint32_t a_code) const
+			{
+				if (a_hk.key1 == 0) {
+					return false;
+				}
+				if (a_hk.key2 == 0) {
+					return a_code == a_hk.key1;
+				}
+				if (a_code == a_hk.key1) {
+					return IsHeld(_pressed, a_hk.key2);
+				}
+				if (a_code == a_hk.key2) {
+					return IsHeld(_pressed, a_hk.key1);
+				}
+				return false;
+			}
+
+			void OnDown(std::uint32_t a_code)
+			{
+				{
+					std::lock_guard lock(_mutex);
+					if (_target) {
+						if (a_code == kEscape) {  // cancel, binding unchanged
+							_target = nullptr;
+							_captured.clear();
+						} else if (_captured.empty()) {
+							_captured.push_back(a_code);
+						} else if (_captured.size() == 1 && _captured[0] != a_code && _pressed.contains(_captured[0])) {
+							_captured.push_back(a_code);
+						}
+						return;  // bindings never fire while capturing
+					}
+				}
+
+				auto* ui = RE::UI::GetSingleton();
+				if (ui && ui->IsMenuOpen("Console")) {
+					return;
+				}
+
+				auto& s = Config::Get();
+				if (Matches(s.toggleFrameGeneration, a_code)) {
+					const bool v = !s.frameGeneration.load();
+					s.frameGeneration = v;
+					Notify("Frame generation", v);
+					Config::Save();
+				} else if (Matches(s.toggleUpscaling, a_code)) {
+					const bool v = !s.upscaling.load();
+					s.upscaling = v;
+					Notify("Upscaling", v);
+					Config::Save();
+				} else if (Matches(s.toggleOverlay, a_code)) {
+					const bool v = !s.showOverlay.load();
+					s.showOverlay = v;
+					Notify("FPS overlay", v);
+					Config::Save();
+				}
+			}
+
+			void OnUp()
+			{
+				bool finished = false;
+				{
+					std::lock_guard lock(_mutex);
+					if (!_target || _captured.empty()) {
+						return;
+					}
+					// Capture ends once every captured key has been released.
+					for (auto c : _captured) {
+						if (_pressed.contains(c)) {
+							return;
+						}
+					}
+					_target->key1 = _captured[0];
+					_target->key2 = _captured.size() > 1 ? _captured[1] : 0;
+					_target = nullptr;
+					_captured.clear();
+					finished = true;
+				}
+				if (finished) {
+					Config::Save();
+				}
+			}
+
+			std::unordered_set<std::uint32_t> _pressed;  // main thread only
+			std::mutex                        _mutex;    // guards _target / _captured (menu thread calls BeginCapture)
+			Config::Hotkey*                   _target{ nullptr };
+			std::vector<std::uint32_t>        _captured;
+		};
+	}
+
+	void Install()
+	{
+		auto* mgr = RE::BSInputDeviceManager::GetSingleton();
+		if (!mgr) {
+			logger::error("Hotkeys: BSInputDeviceManager not available");
+			return;
+		}
+		mgr->AddEventSink(Sink::GetSingleton());
+		logger::info("Hotkeys: input sink registered");
+	}
+
+	void BeginCapture(Config::Hotkey* a_target)
+	{
+		Sink::GetSingleton()->BeginCapture(a_target);
+	}
+
+	bool IsCapturing()
+	{
+		return Sink::GetSingleton()->IsCapturing();
+	}
+}
