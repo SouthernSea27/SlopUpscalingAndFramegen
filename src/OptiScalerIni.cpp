@@ -26,7 +26,6 @@ namespace OptiScalerIni
 
 		bool g_loaded = false;
 		bool g_savedThisSession = false;
-		bool g_backupCreated = false;
 		bool g_hasDualIni = false;
 		bool g_hasBom = false;
 		std::wstring g_iniPathW;
@@ -177,7 +176,7 @@ namespace OptiScalerIni
 		               LowerW(CanonicalOrLexical(g_iniPathW).wstring()) != LowerW(CanonicalOrLexical(rootIni).wstring());
 
 		if (!dataExists) {
-			g_lastError = "Data\\OptiScaler\\OptiScaler.ini not found";
+			g_lastError = "Data\\OptiScaler\\OptiScaler.ini not found (editor supports Data\\OptiScaler only)";
 			return false;
 		}
 
@@ -286,7 +285,7 @@ namespace OptiScalerIni
 			e.lineIndex = i;
 			const std::string valLower = Lower(value);
 			e.kind = InferWidgetKind(e.sectionLower, e.keyLower, valLower, e.commentLower);
-			e.acceptsAuto = (valLower == "auto") || (e.commentLower.find("auto") != std::string::npos);
+			e.acceptsAuto = (valLower == "auto") || (e.commentLower.find("(auto)") != std::string::npos);
 
 			g_entries.push_back(std::move(e));
 			pendingComment.clear();
@@ -354,9 +353,14 @@ namespace OptiScalerIni
 			g_lines.push_back({ std::format("[{}]", a_section), eol, false, {}, {} });
 			insertPos = g_lines.size();
 		} else {
-			// Insert before any trailing blank lines at the end of the section.
-			while (insertPos > 0 && Trim(g_lines[insertPos - 1].text).empty())
-				--insertPos;
+			// Insert before any trailing blank lines and comment block belonging to the next section header.
+			while (insertPos > 0) {
+				const std::string prev = Trim(g_lines[insertPos - 1].text);
+				if (prev.empty() || prev[0] == ';' || prev[0] == '#')
+					--insertPos;
+				else
+					break;
+			}
 			if (insertPos > 0 && g_lines[insertPos - 1].eol.empty())
 				g_lines[insertPos - 1].eol = eol;
 		}
@@ -388,11 +392,13 @@ namespace OptiScalerIni
 		RebuildSections();
 	}
 
-	void ApplySkyrimDefaults()
+	void ApplySkyrimDefaults(std::uint32_t a_vendorId)
 	{
 		if (!g_loaded)
 			return;
-		SetValue("Upscalers", "Dx12Upscaler", "fsr31");
+		// Vendor-aware upscaler choice: avoid forcing FSR on NVIDIA GPUs (leave Dx12Upscaler as-is for NVIDIA).
+		if (a_vendorId != 0x10DE)
+			SetValue("Upscalers", "Dx12Upscaler", "fsr31");
 		SetValue("FrameGen", "Enabled", "true");
 		SetValue("FrameGen", "FGInput", "fsrfg");
 		SetValue("FrameGen", "FGOutput", "fsrfg");
@@ -420,15 +426,16 @@ namespace OptiScalerIni
 			}
 		}
 
-		// One-time backup before the first save of the session.
-		if (!g_backupCreated && std::filesystem::exists(g_iniPathW, ec)) {
+		// Preserve the pristine original in OptiScaler.ini.bak (never overwrite an existing .bak).
+		if (std::filesystem::exists(g_iniPathW, ec)) {
 			const std::wstring bakPath = g_iniPathW + L".bak";
-			std::filesystem::copy_file(g_iniPathW, bakPath, std::filesystem::copy_options::overwrite_existing, ec);
-			if (ec)
-				logger::warn("[OptiScalerIni] Could not create OptiScaler.ini.bak: {}", ec.message());
-			else
-				logger::info("[OptiScalerIni] Backed up original INI to OptiScaler.ini.bak");
-			g_backupCreated = true;
+			if (!std::filesystem::exists(bakPath, ec)) {
+				std::filesystem::copy_file(g_iniPathW, bakPath, std::filesystem::copy_options::none, ec);
+				if (ec)
+					logger::warn("[OptiScalerIni] Could not create OptiScaler.ini.bak: {}", ec.message());
+				else
+					logger::info("[OptiScalerIni] Backed up original INI to OptiScaler.ini.bak");
+			}
 		}
 
 		// Patch modified key=value lines in-place.

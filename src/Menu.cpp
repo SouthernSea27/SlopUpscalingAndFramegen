@@ -850,8 +850,8 @@ namespace Menu
 				const std::string btnText = capturing ? "Press a key... (Esc cancels)" : OptiScalerIni::VkDisplayName(e.value);
 				if (ImGui::Button(std::format("{}##hk_{}_{}", btnText, a_idx, a_idSuffix).c_str(), ImVec2{ 180.0f, 0.0f }))
 					a_capturingIdx = capturing ? -1 : static_cast<int>(a_idx);
-				Hint(e.comment.empty() ? "Single-key OptiScaler hotkey (two-key combos are not supported by OptiScaler)."
-				                       : (e.comment + "\n\nNote: OptiScaler accepts a single key only.").c_str());
+				Hint(e.comment.empty() ? "Single-key OptiScaler hotkey (two-key combos are not supported; pressing OptiScaler's active key may also toggle its overlay)."
+				                       : (e.comment + "\n\nNote: OptiScaler accepts a single key only; pressing its active key may also toggle its overlay.").c_str());
 				ImGui::SameLine();
 				if (ImGui::SmallButton(std::format("Disable##hkd_{}_{}", a_idx, a_idSuffix).c_str())) {
 					e.value = "-1";
@@ -909,7 +909,7 @@ namespace Menu
 				}
 				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
 			} else {
-				char buf[256]{};
+				char buf[1024]{};
 				std::strncpy(buf, e.value.c_str(), sizeof(buf) - 1);
 				ImGui::SetNextItemWidth(kControlWidth);
 				if (ImGui::InputText(id.c_str(), buf, sizeof(buf)))
@@ -941,6 +941,12 @@ namespace Menu
 			static bool saveMsgErr = false;
 			static char filterBuf[128]{};
 			static int capturingIdx = -1;
+			static std::uint64_t lastDrawMs = 0;
+
+			const std::uint64_t nowMs = GetTickCount64();
+			if (capturingIdx >= 0 && lastDrawMs != 0 && (nowMs - lastDrawMs) > 250)
+				capturingIdx = -1;  // menu closed or tab switched away (e.g. via Esc)
+			lastDrawMs = nowMs;
 
 			if (!initTried) {
 				initTried = true;
@@ -978,12 +984,12 @@ namespace Menu
 
 			ImGui::Spacing();
 			if (ImGui::Button("Apply Skyrim Safe Defaults")) {
-				OptiScalerIni::ApplySkyrimDefaults();
+				OptiScalerIni::ApplySkyrimDefaults(a_st.vendor);
 				saveMsg = "Applied Skyrim defaults (click Save OptiScaler.ini, then restart Skyrim).";
 				saveMsgErr = false;
 			}
-			Hint("Sets verified Skyrim-safe defaults:\n"
-			     "  [Upscalers] Dx12Upscaler=fsr31\n"
+			Hint("Sets Skyrim-safe defaults:\n"
+			     "  [Upscalers] Dx12Upscaler=fsr31 (AMD/Intel; left unchanged on NVIDIA)\n"
 			     "  [FrameGen] Enabled=true, FGInput=fsrfg, FGOutput=fsrfg\n"
 			     "  [FSRFG] AllowAsync=false, FramePacingTuning=false\n"
 			     "  [FSR] FsrAgilitySDKUpgrade=false\n"

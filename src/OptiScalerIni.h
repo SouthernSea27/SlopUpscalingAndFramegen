@@ -74,10 +74,8 @@ namespace OptiScalerIni
 	// Sets an existing entry or queues a new one to be inserted into its section on Save().
 	void SetValue(std::string_view a_section, std::string_view a_key, const std::string& a_value);
 
-	// Applies verified Skyrim-safe defaults (FsrAgilitySDKUpgrade=false, OverlayMenu=true,
-	// ManualInputPolling=true, Dx12Upscaler=fsr31, FGInput/FGOutput=fsrfg, AllowAsync=false,
-	// FramePacingTuning=false, LogToFile=true, LogLevel=2).
-	void ApplySkyrimDefaults();
+	// Applies Skyrim-safe defaults (universal stability keys + vendor-aware upscaler/FG output).
+	void ApplySkyrimDefaults(std::uint32_t a_vendorId);
 
 	// In-place MO2-safe save. Creates OptiScaler.ini.bak once per session before first write.
 	// Returns kChangedOnDisk if the file's mtime or size changed externally since Load() and !a_forceOverwrite.
