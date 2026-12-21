@@ -1370,12 +1370,13 @@ namespace Menu
 						ImGui::Separator();
 				}
 
+				const bool optiOk = (st.optiScalerState == Config::OptiScalerState::kOk);
+				const bool optiFg = optiOk && st.optiScalerRoles.find("+ FG") != std::string::npos;
 				if (showUpscaler) {
 					if (s.upscaling.load()) {
 						const char* qName = (st.rw == st.dw && st.rh == st.dh) ? "Native AA" : QualityName(st.enb ? s.enbQuality.load() : s.quality.load());
-						const bool optiOk = (st.optiScalerState == Config::OptiScalerState::kOk);
-						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, optiOk ? "%s (input) %s %ux%u>%ux%u" : "%s %s %ux%u>%ux%u",
-							st.upscalerProvider.c_str(), qName, st.rw, st.rh, st.dw, st.dh);
+						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "%s %s %ux%u>%ux%u",
+							optiOk ? "OptiScaler" : st.upscalerProvider.c_str(), qName, st.rw, st.rh, st.dw, st.dh);
 					} else {
 						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "Upscaling off (game TAA)");
 					}
@@ -1403,7 +1404,7 @@ namespace Menu
 					if (showLows)
 						ovRow("1% low", kWhite, std::format("{:.1f} fps", diag.lowFps));
 					if (showFg)
-						ovRow("FG", st.generating ? kGreen : kYellow, std::format("{}: {}", st.frameGenProvider, st.frameGenState));
+						ovRow("FG", st.generating ? kGreen : kYellow, std::format("{}: {}", optiFg ? "OptiScaler" : st.frameGenProvider.c_str(), st.frameGenState));
 					if (showOpti)
 						ovRow("OptiScaler", kBlue, st.optiScalerRoles);
 					if (showLatency) {

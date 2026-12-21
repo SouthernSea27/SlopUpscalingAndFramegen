@@ -491,18 +491,18 @@ namespace Diagnostics
 			addRow("Frame", std::format("{:.2f} ms  worst {:.1f}", s.frameTimeMs, s.worstFrameMs));
 		if (settings.overlayLows.load())
 			addRow("1% low", std::format("{:.1f} fps", s.lowFps));
+		const bool optiOk = (optiState == Config::OptiScalerState::kOk);
+		const bool optiFg = optiOk && optiRoles.find("+ FG") != std::string::npos;
 		if (settings.overlayUpscaler.load()) {
 			if (settings.upscaling.load()) {
 				const char* qName = (rw == dw && rh == dh) ? "Native AA" : QualityName(enbDetected ? settings.enbQuality.load() : settings.quality.load());
-				const bool optiOk = (optiState == Config::OptiScalerState::kOk);
-				Tint(add(optiOk ? std::format("{} (input) {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)
-				                : std::format("{} {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
+				Tint(add(std::format("{} {} {}x{}>{}x{}", optiOk ? "OptiScaler" : upscaler.c_str(), qName, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
 			} else {
 				Tint(add("Upscaling off (game TAA)"), 0.85f, 0.85f, 0.85f);
 			}
 		}
 		if (settings.overlayFrameGen.load()) {
-			auto& l = addRow("FG", std::format("{}: {}", frameGen, fgState));
+			auto& l = addRow("FG", std::format("{}: {}", optiFg ? "OptiScaler" : frameGen.c_str(), fgState));
 			if (fgRunning)
 				Tint(l, 0.45f, 1.0f, 0.45f);
 			else
