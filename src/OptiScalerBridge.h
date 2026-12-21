@@ -28,6 +28,9 @@ namespace OptiScalerBridge
 	// so the plugin should feed its FFX FG + real HUD-less buffer instead of a plain passthrough swap chain.
 	bool ShouldFeedFsrFg();
 
+	// Updates the feed flag if SwapChain::Create() had to fall back to PassthroughFrameGen.
+	void SetFeedFsrFg(bool a_feed);
+
 	// One-time late check (~present 60): inspects Present (and optional fresh factory) jump targets
 	// to verify OptiScaler actually hooked the swap chain, updating status/log if not.
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory = nullptr);

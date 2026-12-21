@@ -1797,6 +1797,8 @@ float PS(float4 pos : SV_Position) : SV_Depth
 				}
 			}
 			if (!created) {
+				if (optiActive && OptiScalerBridge::ShouldFeedFsrFg())
+					OptiScalerBridge::SetFeedFsrFg(false);
 				frameGen = std::make_unique<PassthroughFrameGen>(optiActive ? "OptiScaler (passthrough)" : "Passthrough (no FG)");
 				logger::info("[FG] {}: creating plain D3D12 swap chain", frameGen->ProviderName());
 				created = frameGen->CreateSwapChain(factory.get(), swapQueue.get(), window, desc);

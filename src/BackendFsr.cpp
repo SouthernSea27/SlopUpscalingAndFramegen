@@ -211,7 +211,7 @@ namespace Backends
 			void BeforePresent(const FrameGenParams& p) override
 			{
 				if (OptiScalerBridge::IsActive() && ++presentCount == 60 && createdSwapChain)
-					OptiScalerBridge::VerifyHooked(createdSwapChain, createdFactory);
+					OptiScalerBridge::VerifyHooked(createdSwapChain, nullptr);
 				if (!context)
 					return;
 
