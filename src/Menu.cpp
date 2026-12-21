@@ -1373,7 +1373,8 @@ namespace Menu
 				if (showUpscaler) {
 					if (s.upscaling.load()) {
 						const char* qName = (st.rw == st.dw && st.rh == st.dh) ? "Native AA" : QualityName(st.enb ? s.enbQuality.load() : s.quality.load());
-						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, st.optiScalerLoaded ? "%s (input) %s %ux%u>%ux%u" : "%s %s %ux%u>%ux%u",
+						const bool optiOk = (st.optiScalerState == Config::OptiScalerState::kOk);
+						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, optiOk ? "%s (input) %s %ux%u>%ux%u" : "%s %s %ux%u>%ux%u",
 							st.upscalerProvider.c_str(), qName, st.rw, st.rh, st.dw, st.dh);
 					} else {
 						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "Upscaling off (game TAA)");

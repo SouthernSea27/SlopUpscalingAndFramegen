@@ -443,7 +443,8 @@ namespace Diagnostics
 		std::string upscaler, frameGen, fgState, gpu, optiRoles;
 		std::uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
 		double refresh = 60.0;
-		bool fgRunning = false, antiLag2 = false, optiLoaded = false;
+		bool fgRunning = false, antiLag2 = false, optiLoaded = false, enbDetected = false;
+		Config::OptiScalerState optiState = Config::OptiScalerState::kNone;
 		{
 			auto& st = Config::GetStatus();
 			std::scoped_lock lock(st.mutex);
@@ -452,7 +453,9 @@ namespace Diagnostics
 			fgState = st.frameGenState;
 			gpu = st.gpuName;
 			optiLoaded = st.optiScalerLoaded;
+			optiState = st.optiScalerState;
 			optiRoles = st.optiScalerRoles;
+			enbDetected = st.enbDetected;
 			rw = st.renderWidth;
 			rh = st.renderHeight;
 			dw = st.displayWidth;
@@ -490,9 +493,10 @@ namespace Diagnostics
 			addRow("1% low", std::format("{:.1f} fps", s.lowFps));
 		if (settings.overlayUpscaler.load()) {
 			if (settings.upscaling.load()) {
-				const char* qName = (rw == dw && rh == dh) ? "Native AA" : QualityName(settings.quality.load());
-				Tint(add(optiLoaded ? std::format("{} (input) {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)
-				                    : std::format("{} {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
+				const char* qName = (rw == dw && rh == dh) ? "Native AA" : QualityName(enbDetected ? settings.enbQuality.load() : settings.quality.load());
+				const bool optiOk = (optiState == Config::OptiScalerState::kOk);
+				Tint(add(optiOk ? std::format("{} (input) {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)
+				                : std::format("{} {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
 			} else {
 				Tint(add("Upscaling off (game TAA)"), 0.85f, 0.85f, 0.85f);
 			}
