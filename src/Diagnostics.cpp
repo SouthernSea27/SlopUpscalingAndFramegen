@@ -489,10 +489,13 @@ namespace Diagnostics
 		if (settings.overlayLows.load())
 			addRow("1% low", std::format("{:.1f} fps", s.lowFps));
 		if (settings.overlayUpscaler.load()) {
-			if (settings.upscaling.load())
-				Tint(add(std::format("{} {} {}x{}>{}x{}", upscaler, (rw == dw && rh == dh) ? "Native AA" : QualityName(settings.quality.load()), rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
-			else
+			if (settings.upscaling.load()) {
+				const char* qName = (rw == dw && rh == dh) ? "Native AA" : QualityName(settings.quality.load());
+				Tint(add(optiLoaded ? std::format("{} (input) {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)
+				                    : std::format("{} {} {}x{}>{}x{}", upscaler, qName, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
+			} else {
 				Tint(add("Upscaling off (game TAA)"), 0.85f, 0.85f, 0.85f);
+			}
 		}
 		if (settings.overlayFrameGen.load()) {
 			auto& l = addRow("FG", std::format("{}: {}", frameGen, fgState));
