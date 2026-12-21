@@ -440,10 +440,10 @@ namespace Diagnostics
 			return;
 
 		const auto s = Current();
-		std::string upscaler, frameGen, fgState, gpu;
+		std::string upscaler, frameGen, fgState, gpu, optiRoles;
 		std::uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
 		double refresh = 60.0;
-		bool fgRunning = false, antiLag2 = false;
+		bool fgRunning = false, antiLag2 = false, optiLoaded = false;
 		{
 			auto& st = Config::GetStatus();
 			std::scoped_lock lock(st.mutex);
@@ -451,6 +451,8 @@ namespace Diagnostics
 			frameGen = st.frameGenProvider;
 			fgState = st.frameGenState;
 			gpu = st.gpuName;
+			optiLoaded = st.optiScalerLoaded;
+			optiRoles = st.optiScalerRoles;
 			rw = st.renderWidth;
 			rh = st.renderHeight;
 			dw = st.displayWidth;
@@ -499,6 +501,8 @@ namespace Diagnostics
 			else
 				Tint(l, 1.0f, 0.85f, 0.35f);
 		}
+		if (optiLoaded && !optiRoles.empty())
+			Tint(addRow("OptiScaler", optiRoles), 0.45f, 0.78f, 1.0f);
 		if (settings.overlayLatency.load()) {
 			static const char* const kModes[] = { "off", "on", "on + boost" };
 			const char* tech = frameGen.starts_with("DLSS-G") ? "Reflex" :

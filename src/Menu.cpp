@@ -2,6 +2,7 @@
 #include "Diagnostics.h"
 #include "Upscaler.h"
 #include "Interop.h"
+#include "OptiScalerIni.h"
 
 #include "SKSEMenuFramework.h"
 
@@ -38,7 +39,7 @@ namespace Menu
 		// Snapshot of the status, so the mutex is not held across ImGui calls.
 		struct StatusCopy
 		{
-			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus;
+			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus, optiScalerRoles;
 			std::vector<std::string> versions;
 			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
@@ -68,6 +69,7 @@ namespace Menu
 			c.optiScalerLoaded = st.optiScalerLoaded;
 			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
 			c.optiScalerStatus = st.optiScalerStatus;
+			c.optiScalerRoles = st.optiScalerRoles;
 			c.enb = st.enbDetected;
 			c.presentUpscaling = st.presentUpscaling;
 			c.antiLag2 = st.antiLag2Available;
@@ -806,6 +808,308 @@ namespace Menu
 			}
 		}
 
+		// ---- Tab: OptiScaler (full Data\OptiScaler\OptiScaler.ini editor) ---------------------
+		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx)
+		{
+			auto& entries = OptiScalerIni::Entries();
+			if (a_idx >= entries.size())
+				return;
+			auto& e = entries[a_idx];
+			const bool changed = e.value != e.originalValue;
+			const std::string id = std::format("{}##opti_{}_{}", e.key, a_idx, a_idSuffix);
+
+			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
+				const bool capturing = (a_capturingIdx == static_cast<int>(a_idx));
+				if (capturing) {
+					if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) {
+						a_capturingIdx = -1;
+					} else {
+						static constexpr int kCandidateVks[] = {
+							VK_INSERT, VK_HOME, VK_END, VK_DELETE, VK_PRIOR, VK_NEXT, VK_PAUSE, VK_SCROLL, VK_BACK, VK_TAB, VK_OEM_3,
+							VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
+							VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9
+						};
+						int hit = 0;
+						for (int vk : kCandidateVks) {
+							if (GetAsyncKeyState(vk) & 0x8000) { hit = vk; break; }
+						}
+						if (!hit) {
+							for (int vk = '0'; vk <= '9'; ++vk)
+								if (GetAsyncKeyState(vk) & 0x8000) { hit = vk; break; }
+						}
+						if (!hit) {
+							for (int vk = 'A'; vk <= 'Z'; ++vk)
+								if (GetAsyncKeyState(vk) & 0x8000) { hit = vk; break; }
+						}
+						if (hit) {
+							e.value = OptiScalerIni::FormatVkValue(hit);
+							a_capturingIdx = -1;
+						}
+					}
+				}
+				const std::string btnText = capturing ? "Press a key... (Esc cancels)" : OptiScalerIni::VkDisplayName(e.value);
+				if (ImGui::Button(std::format("{}##hk_{}_{}", btnText, a_idx, a_idSuffix).c_str(), ImVec2{ 180.0f, 0.0f }))
+					a_capturingIdx = capturing ? -1 : static_cast<int>(a_idx);
+				Hint(e.comment.empty() ? "Single-key OptiScaler hotkey (two-key combos are not supported by OptiScaler)."
+				                       : (e.comment + "\n\nNote: OptiScaler accepts a single key only.").c_str());
+				ImGui::SameLine();
+				if (ImGui::SmallButton(std::format("Disable##hkd_{}_{}", a_idx, a_idSuffix).c_str())) {
+					e.value = "-1";
+					if (capturing)
+						a_capturingIdx = -1;
+				}
+				if (e.acceptsAuto) {
+					ImGui::SameLine();
+					if (ImGui::SmallButton(std::format("Auto##hka_{}_{}", a_idx, a_idSuffix).c_str())) {
+						e.value = "auto";
+						if (capturing)
+							a_capturingIdx = -1;
+					}
+				}
+				ImGui::SameLine();
+				ImGui::Text("%s", e.key.c_str());
+			} else if (e.kind == OptiScalerIni::WidgetKind::kBoolAuto) {
+				std::vector<const char*> opts;
+				if (e.acceptsAuto)
+					opts.push_back("auto");
+				opts.push_back("true");
+				opts.push_back("false");
+				std::string vLow = e.value;
+				std::ranges::transform(vLow, vLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				const char* preview = e.value.c_str();
+				ImGui::SetNextItemWidth(kControlWidth);
+				if (ImGui::BeginCombo(id.c_str(), preview)) {
+					for (const char* opt : opts) {
+						const bool sel = (vLow == opt);
+						if (ImGui::Selectable(opt, sel))
+							e.value = opt;
+					}
+					ImGui::EndCombo();
+				}
+				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+			} else if (e.kind == OptiScalerIni::WidgetKind::kEnum) {
+				const auto choices = OptiScalerIni::EnumChoicesFor(e);
+				std::string vLow = e.value;
+				std::ranges::transform(vLow, vLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				const char* preview = e.value.c_str();
+				for (const auto& c : choices) {
+					if (vLow == c.value) {
+						preview = c.label;
+						break;
+					}
+				}
+				ImGui::SetNextItemWidth(kControlWidth);
+				if (ImGui::BeginCombo(id.c_str(), preview)) {
+					for (const auto& c : choices) {
+						const bool sel = (vLow == c.value);
+						if (ImGui::Selectable(c.label, sel))
+							e.value = c.value;
+					}
+					ImGui::EndCombo();
+				}
+				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+			} else {
+				char buf[256]{};
+				std::strncpy(buf, e.value.c_str(), sizeof(buf) - 1);
+				ImGui::SetNextItemWidth(kControlWidth);
+				if (ImGui::InputText(id.c_str(), buf, sizeof(buf)))
+					e.value = buf;
+				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+			}
+
+			if (e.acceptsAuto && e.kind != OptiScalerIni::WidgetKind::kHotkey && e.value != "auto") {
+				ImGui::SameLine();
+				if (ImGui::SmallButton(std::format("auto##rst_{}_{}", a_idx, a_idSuffix).c_str()))
+					e.value = "auto";
+			}
+			if (changed) {
+				ImGui::SameLine();
+				ImGui::TextColored(kYellow, "*");
+			}
+			if (e.isDuplicate) {
+				ImGui::SameLine();
+				ImGui::TextColored(kYellow, "[duplicate key]");
+			}
+		}
+
+		void RenderOptiScalerTab(const StatusCopy& a_st)
+		{
+			auto& s = Config::Get();
+			static bool initTried = false;
+			static bool externalConflict = false;
+			static std::string saveMsg;
+			static bool saveMsgErr = false;
+			static char filterBuf[128]{};
+			static int capturingIdx = -1;
+
+			if (!initTried) {
+				initTried = true;
+				OptiScalerIni::Load();
+			}
+
+			ImGui::SeparatorText("OptiScaler Integration");
+			BoolRow("Enable OptiScaler##optitab", s.optiScaler, true,
+				"Loads Data\\OptiScaler\\OptiScaler.asi and hands off D3D12 upscaling / FSR FG + HUD-less to OptiScaler.");
+			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
+			if (optiChanged)
+				ImGui::TextColored(kYellow, "Status: restart required (currently: %s)", a_st.optiScalerStatus.c_str());
+			else if (a_st.optiScalerLoaded)
+				ImGui::TextColored(kGreen, "Status: %s", a_st.optiScalerStatus.c_str());
+			else
+				ImGui::TextColored(kGrey, "Status: %s", a_st.optiScalerStatus.c_str());
+			if (a_st.optiScalerLoaded && !a_st.optiScalerRoles.empty())
+				ImGui::TextColored(kBlue, "Active roles: %s", a_st.optiScalerRoles.c_str());
+
+			ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
+			if (OptiScalerIni::HasDualIni())
+				ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
+
+			if (!OptiScalerIni::IsLoaded()) {
+				ImGui::Spacing();
+				ImGui::TextColored(kYellow, "%s", OptiScalerIni::LastError().c_str());
+				ImGui::TextWrapped("Place OptiScaler files in Data\\OptiScaler\\ (rename OptiScaler.dll to OptiScaler.asi) and click Reload.");
+				if (ImGui::Button("Reload OptiScaler.ini")) {
+					OptiScalerIni::Load();
+					externalConflict = false;
+					saveMsg.clear();
+				}
+				return;
+			}
+
+			ImGui::Spacing();
+			if (ImGui::Button("Apply Skyrim Safe Defaults")) {
+				OptiScalerIni::ApplySkyrimDefaults();
+				saveMsg = "Applied Skyrim defaults (click Save OptiScaler.ini, then restart Skyrim).";
+				saveMsgErr = false;
+			}
+			Hint("Sets verified Skyrim-safe defaults:\n"
+			     "  [Upscalers] Dx12Upscaler=fsr31\n"
+			     "  [FrameGen] Enabled=true, FGInput=fsrfg, FGOutput=fsrfg\n"
+			     "  [FSRFG] AllowAsync=false, FramePacingTuning=false\n"
+			     "  [FSR] FsrAgilitySDKUpgrade=false\n"
+			     "  [Menu] OverlayMenu=true\n"
+			     "  [Hotfix] ManualInputPolling=true\n"
+			     "  [Log] LogToFile=true, LogLevel=2");
+			ImGui::SameLine();
+			const bool dirty = OptiScalerIni::IsDirty();
+			if (ImGui::Button(dirty ? "Save OptiScaler.ini *" : "Save OptiScaler.ini")) {
+				const auto r = OptiScalerIni::Save(false);
+				if (r == OptiScalerIni::SaveResult::kOk) {
+					externalConflict = false;
+					saveMsg = "Saved OptiScaler.ini - restart Skyrim to apply changes.";
+					saveMsgErr = false;
+				} else if (r == OptiScalerIni::SaveResult::kChangedOnDisk) {
+					externalConflict = true;
+					saveMsg = "OptiScaler.ini changed on disk since it was loaded.";
+					saveMsgErr = true;
+				} else {
+					saveMsg = OptiScalerIni::LastError();
+					saveMsgErr = true;
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reload")) {
+				OptiScalerIni::Load();
+				externalConflict = false;
+				capturingIdx = -1;
+				saveMsg = "Reloaded OptiScaler.ini from disk.";
+				saveMsgErr = false;
+			}
+
+			if (externalConflict) {
+				ImGui::TextColored(kYellow, "OptiScaler.ini was modified externally (e.g. by OptiScaler's overlay).");
+				if (ImGui::Button("Overwrite Disk File")) {
+					if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
+						externalConflict = false;
+						saveMsg = "Overwrote OptiScaler.ini - restart Skyrim to apply changes.";
+						saveMsgErr = false;
+					} else {
+						saveMsg = OptiScalerIni::LastError();
+						saveMsgErr = true;
+					}
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Discard & Reload")) {
+					OptiScalerIni::Load();
+					externalConflict = false;
+					capturingIdx = -1;
+					saveMsg = "Reloaded external OptiScaler.ini.";
+					saveMsgErr = false;
+				}
+			}
+
+			if (!saveMsg.empty())
+				ImGui::TextColored(saveMsgErr ? kRed : kYellow, "%s", saveMsg.c_str());
+			else if (dirty)
+				ImGui::TextColored(kYellow, "Unsaved edits to OptiScaler.ini (changes take effect after restarting Skyrim).");
+			else if (OptiScalerIni::SavedThisSession())
+				ImGui::TextColored(kYellow, "OptiScaler.ini saved this session - restart Skyrim to apply.");
+
+			ImGui::Spacing();
+			ImGui::SeparatorText("Quick Settings");
+			static constexpr std::pair<const char*, const char*> kQuickKeys[] = {
+				{ "Upscalers", "Dx12Upscaler" },
+				{ "FrameGen", "Enabled" },
+				{ "FrameGen", "FGInput" },
+				{ "FrameGen", "FGOutput" },
+				{ "FSRFG", "AllowAsync" },
+				{ "FSRFG", "FramePacingTuning" },
+				{ "FSR", "Fsr4Update" },
+				{ "FSR", "Fsr4ForceEnableInt8" },
+				{ "FSR", "FsrAgilitySDKUpgrade" },
+				{ "Menu", "OverlayMenu" },
+				{ "Menu", "ShortcutKey" },
+				{ "Menu", "ShowFps" },
+				{ "Hotfix", "ManualInputPolling" },
+				{ "Sharpness", "OverrideSharpness" },
+				{ "Sharpness", "Sharpness" },
+				{ "CAS", "Enabled" },
+			};
+			auto& entries = OptiScalerIni::Entries();
+			for (const auto& [sec, key] : kQuickKeys) {
+				if (auto* e = OptiScalerIni::Find(sec, key)) {
+					const auto idx = static_cast<std::size_t>(e - entries.data());
+					RenderOptiScalerEntry(idx, "q", capturingIdx);
+				}
+			}
+
+			ImGui::Spacing();
+			ImGui::SeparatorText("All OptiScaler.ini Settings");
+			ImGui::SetNextItemWidth(kControlWidth);
+			ImGui::InputText("Filter settings", filterBuf, sizeof(filterBuf));
+			if (filterBuf[0] != '\0') {
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Clear##optifilter"))
+					filterBuf[0] = '\0';
+			}
+
+			std::string filterLower(filterBuf);
+			std::ranges::transform(filterLower, filterLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			const bool filtering = !filterLower.empty();
+
+			for (const auto& sec : OptiScalerIni::Sections()) {
+				std::vector<std::size_t> matched;
+				if (!filtering) {
+					matched = sec.entryIndices;
+				} else {
+					const bool secHit = sec.nameLower.find(filterLower) != std::string::npos;
+					for (const auto idx : sec.entryIndices) {
+						const auto& e = entries[idx];
+						if (secHit || e.keyLower.find(filterLower) != std::string::npos || e.commentLower.find(filterLower) != std::string::npos)
+							matched.push_back(idx);
+					}
+				}
+				if (matched.empty())
+					continue;
+				if (filtering)
+					ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+				if (ImGui::CollapsingHeader(std::format("[{}] ({})##optisec", sec.name, matched.size()).c_str())) {
+					for (const auto idx : matched)
+						RenderOptiScalerEntry(idx, "all", capturingIdx);
+				}
+			}
+		}
+
 		// ---- Tab 3: Guide (plain-English explanation of every option) -------------------------
 		void GuideEntry(const char* a_name, const char* a_desc, bool a_restart = false)
 		{
@@ -922,14 +1226,16 @@ namespace Menu
 			const bool showRam = s.overlayRam.load();
 			const bool showGraph = s.overlayGraph.load();
 
-			const bool hasRows = showReal || showShown || showFrame || showLows || showFg ||
+			const auto diag = Diagnostics::Current();
+			const auto st = CopyStatus();
+			const bool showOpti = st.optiScalerLoaded && !st.optiScalerRoles.empty();
+
+			const bool hasRows = showReal || showShown || showFrame || showLows || showFg || showOpti ||
 			                     showLatency || showVram || showGpuTime || showCpu || showRam;
 			const bool hasBody = showUpscaler || hasRows || showGpu || showGraph;
 			if (!showVersion && !hasBody)
 				return;
 
-			const auto diag = Diagnostics::Current();
-			const auto st = CopyStatus();
 			const double refresh = st.refresh > 1.0 ? st.refresh : 60.0;
 
 			// Compact font scales relative to SMF's base ImGui font.
@@ -1016,6 +1322,8 @@ namespace Menu
 						ovRow("1% low", kWhite, std::format("{:.1f} fps", diag.lowFps));
 					if (showFg)
 						ovRow("FG", st.generating ? kGreen : kYellow, std::format("{}: {}", st.frameGenProvider, st.frameGenState));
+					if (showOpti)
+						ovRow("OptiScaler", kBlue, st.optiScalerRoles);
 					if (showLatency) {
 						static const char* const kModes[] = { "off", "on", "on + boost" };
 						const char* tech = st.frameGenProvider.starts_with("DLSS-G") ? "Reflex" :
@@ -1140,6 +1448,11 @@ namespace Menu
 				if (ImGui::BeginTabItem("Overlay & Hotkeys")) {
 					ImGui::Spacing();
 					RenderOverlayHotkeysTab();
+					ImGui::EndTabItem();
+				}
+				if (ImGui::BeginTabItem("OptiScaler")) {
+					ImGui::Spacing();
+					RenderOptiScalerTab(st);
 					ImGui::EndTabItem();
 				}
 				if (ImGui::BeginTabItem("Guide")) {

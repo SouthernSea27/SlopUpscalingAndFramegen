@@ -64,11 +64,13 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
 ## Using with OptiScaler (Optional)
 - OptiScaler is **not** bundled; download it separately.
 - Place OptiScaler's files in `Data\OptiScaler\` (directly or as a regular MO2 mod) and rename OptiScaler's DLL to **`OptiScaler.asi`** (documented non-proxy mode; `OptiScaler.dll` is a warned fallback).
-- Recommended `Data\OptiScaler\OptiScaler.ini` settings for Skyrim:
+- Recommended `Data\OptiScaler\OptiScaler.ini` settings for Skyrim (or use the in-game **OptiScaler** tab in SKSE Menu Framework → **Apply Skyrim Safe Defaults**):
   - `[FSR] FsrAgilitySDKUpgrade=false` (prevents `0x887E0003` D3D12 init failure)
   - `[Menu] OverlayMenu=true` + `[Hotfix] ManualInputPolling=true` (keeps OptiScaler FG active while avoiding `WndProc` crashes with other SKSE ImGui mods)
   - `[Upscalers] Dx12Upscaler=fsr31` (or `xess`/`dlss` if those DLLs are supplied)
-  - `[FrameGen] Enabled=true`, `FGInput=fsrfg`, `FGOutput=fsrfg` (the plugin auto-selects FFX FG + real HUD-less feed when `FGInput=fsrfg` to prevent UI shaking, or plain passthrough when `FGInput=upscaler`)
+  - `[FrameGen] Enabled=true`, `FGInput=fsrfg`, `FGOutput=fsrfg` (the plugin auto-selects FFX FG + real HUD-less feed when `FGInput=fsrfg` to prevent UI shaking, or plain passthrough when `FGInput=upscaler`; `FGInput=fsrfg` needs an `FGOutput`, e.g. `fsrfg`)
+  - `[FSRFG] AllowAsync=false`, `FramePacingTuning=false` (smoother frame pacing)
+- The **OptiScaler** tab in SKSE Menu Framework lets you edit every section/key in `Data\OptiScaler\OptiScaler.ini` in-place (preserving comments, creating a one-time `.bak` backup, with a search filter and single-key hotkey picker), and the performance overlay shows what OptiScaler is actively handling (e.g. `OptiScaler: Upscaling (fsr31) + FG (fsrfg)`).
 - Enable **OptiScaler** in the in-game menu (or `[OptiScaler] Enabled=true` in `FSR4Standalone.ini`) and restart Skyrim.
 - The plugin's upscaler setting selects OptiScaler's **input**; choose the **output** upscaler and FG inside OptiScaler (`Insert`, configurable via `ShortcutKey` in `OptiScaler.ini`).
 - Keep only one FPS limiter / latency tool active (do not stack the plugin's FPS cap with OptiScaler / Fakenvapi / Anti-Lag 2).

@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.70";
+	inline constexpr const char* kVersion = "2.0.71";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -121,6 +121,7 @@ namespace Config
 		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
 		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
 		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
+		std::string optiScalerRoles;                            // e.g. "Upscaling (fsr31) + FG (fsrfg)" for HUD widget
 		std::string upscalerRequested, frameGenRequested;       // what the settings asked for
 		std::uint32_t frameGenMaxGenerated = 1;                 // frames the active generator can add per real one
 		std::uint32_t frameGenKind = 0;                         // 0 FSR FG, 1 XeFG, 2 DLSS-G (what actually runs)

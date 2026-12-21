@@ -36,6 +36,9 @@ namespace OptiScalerBridge
 		std::string g_existingName;
 		std::string g_proxySkipReason;
 		std::string g_statusText = "off";
+		std::string g_rolesText;
+		std::string g_iniUpscaler = "auto";
+		std::string g_iniFgOutput = "auto";
 
 		std::wstring ExeDirectory()
 		{
@@ -260,6 +263,7 @@ namespace OptiScalerBridge
 			st.optiScalerLoaded = a_loaded;
 			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
 			st.optiScalerStatus = a_text;
+			st.optiScalerRoles = a_loaded ? g_rolesText : std::string();
 		}
 
 		std::string TrimA(std::string a_s)
@@ -297,9 +301,13 @@ namespace OptiScalerBridge
 			logger::info("[OptiScaler] Inspecting {}", iniUtf8);
 
 			std::string section, line;
+			std::string dx12Upscaler = "auto";
+			std::string fgEnabled = "auto";
 			std::string fgInput = "auto";
 			std::string fgOutput = "auto";
 			std::string agilityUpgrade = "auto";
+			std::string overlayMenu = "auto";
+			std::string manualPolling = "auto";
 			bool firstLine = true;
 			while (std::getline(in, line)) {
 				if (firstLine) {
@@ -323,18 +331,37 @@ namespace OptiScalerBridge
 					continue;
 				const auto key = LowerA(TrimA(line.substr(0, eq)));
 				const auto val = LowerA(TrimA(line.substr(eq + 1)));
-				if (section == "framegen" && key == "fginput")
+				if (section == "upscalers" && key == "dx12upscaler")
+					dx12Upscaler = val;
+				else if (section == "framegen" && key == "enabled")
+					fgEnabled = val;
+				else if (section == "framegen" && key == "fginput")
 					fgInput = val;
 				else if (section == "framegen" && key == "fgoutput")
 					fgOutput = val;
 				else if (section == "fsr" && key == "fsragilitysdkupgrade")
 					agilityUpgrade = val;
+				else if (section == "menu" && key == "overlaymenu")
+					overlayMenu = val;
+				else if (section == "hotfix" && key == "manualinputpolling")
+					manualPolling = val;
 			}
 
 			if (agilityUpgrade != "false" && agilityUpgrade != "0") {
 				logger::warn("[OptiScaler] OptiScaler.ini has FsrAgilitySDKUpgrade={}; if D3D12 init fails with 0x887E0003, set FsrAgilitySDKUpgrade=false",
 					agilityUpgrade);
 			}
+			if ((overlayMenu != "false" && overlayMenu != "0") && (manualPolling != "true" && manualPolling != "1")) {
+				logger::warn("[OptiScaler] OverlayMenu={} with ManualInputPolling={}; WndProc hook may crash with other SKSE ImGui mods (set ManualInputPolling=true)",
+					overlayMenu, manualPolling);
+			}
+
+			g_iniUpscaler = dx12Upscaler.empty() ? "auto" : dx12Upscaler;
+			g_iniFgOutput = fgOutput.empty() ? "auto" : fgOutput;
+			const bool fgOffByIni = (fgEnabled == "false" || fgEnabled == "0") ||
+			                        fgOutput.empty() || fgOutput == "auto" || fgOutput == "nofg" || fgOutput == "none";
+			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
+			g_rolesText = fgOffByIni ? upLabel : std::format("{} + FG ({})", upLabel, g_iniFgOutput);
 
 			const auto fgInLabel = fgInput.empty() ? "empty" : fgInput;
 			const auto fgOutLabel = fgOutput.empty() ? "empty" : fgOutput;
@@ -553,6 +580,8 @@ namespace OptiScalerBridge
 		if (hooked) {
 			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler (Present -> {})", presentOwner);
 		} else if (feedMode && LowerA(presentOwner) == "amd_fidelityfx_framegeneration_dx12.dll") {
+			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
+			g_rolesText = upLabel + " only (AMD FG direct)";
 			const std::string msg = "active (AMD FG direct; OptiScaler not in FG path)";
 			PublishStatus(true, msg);
 			logger::info("[OptiScaler] Present resolves to {} (AMD FG running directly with HUD-less; OptiScaler not in FG path)", presentOwner);
