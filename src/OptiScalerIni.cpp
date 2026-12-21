@@ -396,8 +396,8 @@ namespace OptiScalerIni
 	{
 		if (!g_loaded)
 			return;
-		// Vendor-aware upscaler choice: avoid forcing FSR on NVIDIA GPUs (leave Dx12Upscaler as-is for NVIDIA).
-		if (a_vendorId != 0x10DE)
+		// Vendor-aware upscaler choice: avoid forcing FSR on NVIDIA (0x10DE) or unknown (0) GPUs.
+		if (a_vendorId != 0 && a_vendorId != 0x10DE)
 			SetValue("Upscalers", "Dx12Upscaler", "fsr31");
 		SetValue("FrameGen", "Enabled", "true");
 		SetValue("FrameGen", "FGInput", "fsrfg");
