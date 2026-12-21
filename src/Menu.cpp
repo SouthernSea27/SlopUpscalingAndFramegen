@@ -809,7 +809,7 @@ namespace Menu
 		}
 
 		// ---- Tab: OptiScaler (OptiScaler-style 2-column layout + full INI editor) -------------
-		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_itemWidth = 175.0f)
+		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_maxWidth = 175.0f)
 		{
 			auto& entries = OptiScalerIni::Entries();
 			if (a_idx >= entries.size())
@@ -817,6 +817,9 @@ namespace Menu
 			auto& e = entries[a_idx];
 			const bool changed = e.value != e.originalValue;
 			const std::string id = std::format("{}##opti_{}_{}", e.key, a_idx, a_idSuffix);
+			ImVec2 avail{};
+			ImGui::GetContentRegionAvail(&avail);
+			const float itemW = std::clamp(avail.x * 0.50f, 110.0f, a_maxWidth);
 
 			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
 				const bool capturing = (a_capturingIdx == static_cast<int>(a_idx));
@@ -877,7 +880,7 @@ namespace Menu
 				std::string vLow = e.value;
 				std::ranges::transform(vLow, vLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 				const char* preview = e.value.c_str();
-				ImGui::SetNextItemWidth(a_itemWidth);
+				ImGui::SetNextItemWidth(itemW);
 				if (ImGui::BeginCombo(id.c_str(), preview)) {
 					for (const char* opt : opts) {
 						const bool sel = (vLow == opt);
@@ -898,7 +901,7 @@ namespace Menu
 						break;
 					}
 				}
-				ImGui::SetNextItemWidth(a_itemWidth);
+				ImGui::SetNextItemWidth(itemW);
 				if (ImGui::BeginCombo(id.c_str(), preview)) {
 					for (const auto& c : choices) {
 						const bool sel = (vLow == c.value);
@@ -911,7 +914,7 @@ namespace Menu
 			} else {
 				char buf[1024]{};
 				std::strncpy(buf, e.value.c_str(), sizeof(buf) - 1);
-				ImGui::SetNextItemWidth(a_itemWidth);
+				ImGui::SetNextItemWidth(itemW);
 				if (ImGui::InputText(id.c_str(), buf, sizeof(buf)))
 					e.value = buf;
 				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
@@ -960,12 +963,21 @@ namespace Menu
 			ImGui::TextColored(kGrey, "|");
 			ImGui::SameLine();
 			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
-			if (optiChanged)
+			const bool normalActive = a_st.optiScalerLoaded && a_st.optiScalerStatus == "active (press Insert)";
+			if (optiChanged) {
 				ImGui::TextColored(kYellow, "Restart required (%s)", a_st.optiScalerStatus.c_str());
-			else if (a_st.optiScalerLoaded)
+			} else if (normalActive) {
 				ImGui::TextColored(kGreen, "%s", a_st.optiScalerRoles.empty() ? a_st.optiScalerStatus.c_str() : a_st.optiScalerRoles.c_str());
-			else
+			} else if (a_st.optiScalerLoaded) {
+				const bool isErr = a_st.optiScalerStatus.find("failed") != std::string::npos;
+				ImGui::TextColored(isErr ? kRed : kYellow, "%s", a_st.optiScalerStatus.c_str());
+				if (!a_st.optiScalerRoles.empty() && !isErr) {
+					ImGui::SameLine();
+					ImGui::TextColored(kBlue, "[%s]", a_st.optiScalerRoles.c_str());
+				}
+			} else {
 				ImGui::TextColored(kGrey, "%s", a_st.optiScalerStatus.c_str());
+			}
 
 			if (!OptiScalerIni::IsLoaded()) {
 				ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
