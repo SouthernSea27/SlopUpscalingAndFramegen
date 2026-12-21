@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.75";
+	inline constexpr const char* kVersion = "2.0.76";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -100,6 +100,14 @@ namespace Config
 		Hotkey toggleOverlay{ 0x2A, 0x57 };          // LShift + F11
 	};
 
+	enum class OptiScalerState : std::uint8_t
+	{
+		kNone = 0,
+		kOk = 1,
+		kWarn = 2,
+		kError = 3,
+	};
+
 	// Live state the core publishes for the menu. Guarded by Status::mutex.
 	struct Status
 	{
@@ -120,6 +128,7 @@ namespace Config
 		bool streamlineLoaded = false;                          // NVIDIA Streamline initialised at startup
 		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
 		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
+		OptiScalerState optiScalerState = OptiScalerState::kNone;
 		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
 		std::string optiScalerRoles;                            // e.g. "Upscaling (fsr31) + FG (fsrfg)" for HUD widget
 		std::string upscalerRequested, frameGenRequested;       // what the settings asked for

@@ -42,6 +42,7 @@ namespace Menu
 			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus, optiScalerRoles;
 			std::vector<std::string> versions;
 			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
 			double refresh = 0.0;
@@ -68,6 +69,7 @@ namespace Menu
 			c.streamlineLoaded = st.streamlineLoaded;
 			c.optiScalerLoaded = st.optiScalerLoaded;
 			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
+			c.optiScalerState = st.optiScalerState;
 			c.optiScalerStatus = st.optiScalerStatus;
 			c.optiScalerRoles = st.optiScalerRoles;
 			c.enb = st.enbDetected;
@@ -82,6 +84,16 @@ namespace Menu
 			c.textureLodBias = st.textureLodBias;
 			c.refresh = st.refreshRate;
 			return c;
+		}
+
+		ImVec4 OptiScalerStateColor(Config::OptiScalerState a_state)
+		{
+			switch (a_state) {
+			case Config::OptiScalerState::kOk: return kGreen;
+			case Config::OptiScalerState::kWarn: return kYellow;
+			case Config::OptiScalerState::kError: return kRed;
+			default: return kGrey;
+			}
 		}
 
 		// NVIDIA features need an NVIDIA GPU, or the spoof (experimental, with a DLSS-on-AMD layer).
@@ -399,10 +411,8 @@ namespace Menu
 			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
 			if (optiChanged) {
 				ImGui::TextColored(kYellow, "OptiScaler: restart required (currently: %s)", a_st.optiScalerStatus.c_str());
-			} else if (a_st.optiScalerLoaded) {
-				ImGui::TextColored(kGreen, "OptiScaler: %s", a_st.optiScalerStatus.c_str());
-			} else if (s.optiScaler.load()) {
-				ImGui::TextColored(kYellow, "OptiScaler: %s", a_st.optiScalerStatus.c_str());
+			} else if (a_st.optiScalerLoaded || s.optiScaler.load()) {
+				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "OptiScaler: %s", a_st.optiScalerStatus.c_str());
 			} else {
 				ImGui::TextColored(kGrey, "OptiScaler: off (place OptiScaler.asi + OptiScaler.ini in Data\\OptiScaler\\)");
 			}
@@ -851,7 +861,9 @@ namespace Menu
 					}
 				}
 				const std::string btnText = capturing ? "Press key... (Esc)" : OptiScalerIni::VkDisplayName(e.value);
-				if (ImGui::Button(std::format("{}##hk_{}_{}", btnText, a_idx, a_idSuffix).c_str(), ImVec2{ 120.0f, 0.0f }))
+				const float hkReserve = e.acceptsAuto ? 175.0f : 130.0f;
+				const float hkBtnW = std::clamp(avail.x - hkReserve, 72.0f, 130.0f);
+				if (ImGui::Button(std::format("{}##hk_{}_{}", btnText, a_idx, a_idSuffix).c_str(), ImVec2{ hkBtnW, 0.0f }))
 					a_capturingIdx = capturing ? -1 : static_cast<int>(a_idx);
 				Hint(e.comment.empty() ? "Single-key OptiScaler hotkey (two-key combos are not supported; pressing OptiScaler's active key may also toggle its overlay)."
 				                       : (e.comment + "\n\nNote: OptiScaler accepts a single key only; pressing its active key may also toggle its overlay.").c_str());
@@ -963,20 +975,21 @@ namespace Menu
 			ImGui::TextColored(kGrey, "|");
 			ImGui::SameLine();
 			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
-			const bool normalActive = a_st.optiScalerLoaded && a_st.optiScalerStatus == "active (press Insert)";
 			if (optiChanged) {
 				ImGui::TextColored(kYellow, "Restart required (%s)", a_st.optiScalerStatus.c_str());
-			} else if (normalActive) {
-				ImGui::TextColored(kGreen, "%s", a_st.optiScalerRoles.empty() ? a_st.optiScalerStatus.c_str() : a_st.optiScalerRoles.c_str());
-			} else if (a_st.optiScalerLoaded) {
-				const bool isErr = a_st.optiScalerStatus.find("failed") != std::string::npos;
-				ImGui::TextColored(isErr ? kRed : kYellow, "%s", a_st.optiScalerStatus.c_str());
-				if (!a_st.optiScalerRoles.empty() && !isErr) {
+			} else if (a_st.optiScalerState == Config::OptiScalerState::kOk) {
+				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s",
+					a_st.optiScalerRoles.empty() ? a_st.optiScalerStatus.c_str() : a_st.optiScalerRoles.c_str());
+			} else if (a_st.optiScalerState == Config::OptiScalerState::kWarn) {
+				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
+				if (a_st.optiScalerLoaded && !a_st.optiScalerRoles.empty()) {
 					ImGui::SameLine();
 					ImGui::TextColored(kBlue, "[%s]", a_st.optiScalerRoles.c_str());
 				}
+			} else if (a_st.optiScalerState == Config::OptiScalerState::kError) {
+				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
 			} else {
-				ImGui::TextColored(kGrey, "%s", a_st.optiScalerStatus.c_str());
+				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
 			}
 
 			if (!OptiScalerIni::IsLoaded()) {

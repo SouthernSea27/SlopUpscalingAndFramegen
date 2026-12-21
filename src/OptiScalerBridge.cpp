@@ -35,6 +35,7 @@ namespace OptiScalerBridge
 		std::string g_candidateFilename;
 		std::string g_existingName;
 		std::string g_proxySkipReason;
+		Config::OptiScalerState g_state = Config::OptiScalerState::kNone;
 		std::string g_statusText = "off";
 		std::string g_rolesText;
 		std::string g_iniUpscaler = "auto";
@@ -255,13 +256,15 @@ namespace OptiScalerBridge
 			return false;
 		}
 
-		void PublishStatus(bool a_loaded, const std::string& a_text)
+		void PublishStatus(bool a_loaded, Config::OptiScalerState a_state, const std::string& a_text)
 		{
+			g_state = a_state;
 			g_statusText = a_text;
 			auto& st = Config::GetStatus();
 			std::scoped_lock lock(st.mutex);
 			st.optiScalerLoaded = a_loaded;
 			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
+			st.optiScalerState = a_state;
 			st.optiScalerStatus = a_text;
 			st.optiScalerRoles = a_loaded ? g_rolesText : std::string();
 		}
@@ -406,7 +409,7 @@ namespace OptiScalerBridge
 		};
 
 		if (!Config::Startup().optiScaler) {
-			PublishStatus(false, "off");
+			PublishStatus(false, Config::OptiScalerState::kNone, "off");
 			return finish(false);
 		}
 
@@ -427,7 +430,7 @@ namespace OptiScalerBridge
 				return false;
 			if (!IsValidPe64Dll(a_path)) {
 				const std::string msg = std::format("{} is not a valid 64-bit DLL", a_name);
-				PublishStatus(false, msg);
+				PublishStatus(false, Config::OptiScalerState::kWarn, msg);
 				logger::warn("[OptiScaler] {}; running normally without OptiScaler", msg);
 				return false;
 			}
@@ -445,7 +448,7 @@ namespace OptiScalerBridge
 		if (g_statusText.find("not a valid 64-bit DLL") != std::string::npos)
 			return finish(false);
 
-		PublishStatus(false, "Data\\OptiScaler\\OptiScaler.asi not found");
+		PublishStatus(false, Config::OptiScalerState::kWarn, "Data\\OptiScaler\\OptiScaler.asi not found");
 		logger::warn("[OptiScaler] Enabled in settings, but neither Data\\OptiScaler\\OptiScaler.asi nor OptiScaler.dll was found; running normally without OptiScaler");
 		return finish(false);
 	}
@@ -476,7 +479,7 @@ namespace OptiScalerBridge
 			const std::string msg = g_proxySkipped
 			                            ? std::format("already loaded by game folder ({}); plugin swap chain not created: {}", g_existingName, g_proxySkipReason)
 			                            : std::format("already loaded by game folder ({})", g_existingName);
-			PublishStatus(true, msg);
+			PublishStatus(true, Config::OptiScalerState::kWarn, msg);
 			logger::info("[OptiScaler] Using existing instance: {}", msg);
 			return true;
 		}
@@ -485,7 +488,7 @@ namespace OptiScalerBridge
 			g_active = false;
 			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("not loaded: {}", g_proxySkipReason);
-			PublishStatus(false, msg);
+			PublishStatus(false, Config::OptiScalerState::kWarn, msg);
 			logger::warn("[OptiScaler] Skipping load because D3D12 swap chain proxy was not created ({})", g_proxySkipReason);
 			return false;
 		}
@@ -508,7 +511,7 @@ namespace OptiScalerBridge
 			g_feedFsrFgAtomic.store(false, std::memory_order_relaxed);
 			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("{} found but failed to load (error {}) - running without it; swap chain replacement stays on until restart", g_candidateFilename, err);
-			PublishStatus(false, msg);
+			PublishStatus(false, Config::OptiScalerState::kError, msg);
 			logger::error("[OptiScaler] {}", msg);
 			return false;
 		}
@@ -517,7 +520,7 @@ namespace OptiScalerBridge
 		g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
 		g_active = true;
 		g_activeAtomic.store(true, std::memory_order_release);
-		PublishStatus(true, "active (press Insert)");
+		PublishStatus(true, Config::OptiScalerState::kOk, "active (press Insert)");
 		logger::info("[OptiScaler] Loaded {} successfully; {} (press Insert for OptiScaler menu)",
 			g_candidateFilename, feedFg ? "feeding FFX FG + HUD-less" : "plain passthrough D3D12 swap chain enabled");
 		return true;
@@ -537,7 +540,7 @@ namespace OptiScalerBridge
 	{
 		std::scoped_lock lock(g_mutex);
 		g_feedFsrFgAtomic.store(a_feed, std::memory_order_release);
-		PublishStatus(g_active, g_statusText);
+		PublishStatus(g_active, g_state, g_statusText);
 	}
 
 	void VerifyHooked(IDXGISwapChain* a_swapChain, IDXGIFactory2* a_factory)
@@ -583,11 +586,11 @@ namespace OptiScalerBridge
 			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
 			g_rolesText = upLabel + " only (AMD FG direct)";
 			const std::string msg = "active (AMD FG direct; OptiScaler not in FG path)";
-			PublishStatus(true, msg);
+			PublishStatus(true, Config::OptiScalerState::kWarn, msg);
 			logger::info("[OptiScaler] Present resolves to {} (AMD FG running directly with HUD-less; OptiScaler not in FG path)", presentOwner);
 		} else {
 			const std::string msg = "OptiScaler hooks not detected - if Insert does nothing, check Data\\OptiScaler\\OptiScaler.log";
-			PublishStatus(true, msg);
+			PublishStatus(true, Config::OptiScalerState::kWarn, msg);
 			logger::warn("[OptiScaler] {} (Present currently resolves to {})", msg, presentOwner);
 		}
 	}
@@ -600,7 +603,7 @@ namespace OptiScalerBridge
 		const std::string msg = g_existingFound
 		                            ? "D3D12 setup failed - remove OptiScaler from game folder (see log)"
 		                            : "D3D12 setup failed - disable OptiScaler and restart (see log)";
-		PublishStatus(true, msg);
+		PublishStatus(true, Config::OptiScalerState::kError, msg);
 		logger::error("[OptiScaler] {}", msg);
 	}
 
