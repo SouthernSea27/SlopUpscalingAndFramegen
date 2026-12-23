@@ -11,7 +11,7 @@
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.82";
+	inline constexpr const char* kVersion = "2.0.83";
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -174,9 +174,11 @@ namespace Config
 	};
 	const StartupValues& Startup();
 
-	// Menu edits mark the settings dirty; they are written when the menu closes, on Save, or by hotkeys.
+	// Menu edits mark the settings dirty; they are written ~500 ms after the last edit, on close, or by hotkeys.
 	inline std::atomic<bool> dirty{ false };
-	inline void MarkDirty() { dirty = true; }
+	inline std::atomic<std::uint64_t> lastEditMs{ 0 };
+	inline std::atomic<bool> saveFailed{ false };
+	void MarkDirty();
 
 	// Set when the user changes upscalerVersion; the core recreates its context and clears it.
 	inline std::atomic<bool> upscalerVersionDirty{ false };

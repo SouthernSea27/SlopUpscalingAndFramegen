@@ -6,11 +6,12 @@
 
 #include "SKSEMenuFramework.h"
 
+#include <optional>
 #include <thread>
 
 // In-game menu & HUD overlay widget (SKSE Menu Framework).
-// Three tabs inside Settings: General (essentials + collapsible Advanced sections), Overlay & Hotkeys,
-// and Guide (plain-English explanation of every option), plus Log in the SMF sidebar.
+// Settings tabs: General, Overlay & Hotkeys, OptiScaler, Advanced.
+// SMF sidebar entries: Settings, Guide, Log.
 
 namespace Menu
 {
@@ -26,9 +27,61 @@ namespace Menu
 		constexpr std::uint32_t kVendorNvidia = 0x10DE;
 		constexpr float kControlWidth = 260.0f;
 
+		enum class TabId
+		{
+			kGeneral,
+			kOverlay,
+			kOptiScaler,
+			kAdvanced
+		};
+
+		std::optional<TabId> pendingTab;
 		std::atomic<std::uint64_t> lastRenderMs{ 0 };  // GetTickCount64 of the last menu frame
 		std::atomic<bool> smfHudActive{ false };
 		SKSEMenuFramework::Model::HudElement* hudElement = nullptr;
+
+		struct ScopedSlopDarkTheme
+		{
+			ScopedSlopDarkTheme()
+			{
+				ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 12.0f, 10.0f });
+				ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
+				ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+				ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 4.0f);
+				ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{ 8.0f, 4.0f });
+				ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{ 8.0f, 6.0f });
+
+				ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{ 0.06f, 0.06f, 0.08f, 0.94f });
+				ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4{ 0.07f, 0.07f, 0.09f, 0.98f });
+				ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{ 0.20f, 0.22f, 0.27f, 0.85f });
+				ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{ 0.12f, 0.13f, 0.16f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{ 0.16f, 0.18f, 0.22f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{ 0.20f, 0.23f, 0.29f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_Header, ImVec4{ 0.13f, 0.15f, 0.19f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4{ 0.18f, 0.21f, 0.27f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4{ 0.22f, 0.26f, 0.34f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{ 0.14f, 0.16f, 0.20f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{ 0.20f, 0.23f, 0.29f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{ 0.24f, 0.42f, 0.68f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4{ 0.45f, 0.70f, 1.00f, 1.00f });
+				ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4{ 0.42f, 0.65f, 0.95f, 1.00f });
+			}
+
+			~ScopedSlopDarkTheme()
+			{
+				ImGui::PopStyleColor(14);
+				ImGui::PopStyleVar(6);
+			}
+		};
+
+		ImGuiTabItemFlags TabFlagsFor(TabId a_id)
+		{
+			if (pendingTab && *pendingTab == a_id) {
+				pendingTab.reset();
+				return ImGuiTabItemFlags_SetSelected;
+			}
+			return ImGuiTabItemFlags_None;
+		}
 
 		const char* QualityName(std::uint32_t a_quality)
 		{
@@ -107,19 +160,49 @@ namespace Menu
 			ImGui::TextColored(kYellow, "[restart]");
 		}
 
+		void Tip(const char* a_text)
+		{
+			if (a_text && a_text[0] != '\0')
+				ImGui::SetItemTooltip("%s", a_text);
+		}
+
 		void Hint(const char* a_text)
 		{
-			if (a_text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+			if (a_text && a_text[0] != '\0' && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", a_text);
+		}
+
+		void HelpText(const char* a_text)
+		{
+			if (!a_text || a_text[0] == '\0')
+				return;
+			ImVec4 c = *ImGui::GetStyleColorVec4(ImGuiCol_Text);
+			c.w *= 0.75f;
+			ImGui::PushStyleColor(ImGuiCol_Text, c);
+			ImGui::TextWrapped("%s", a_text);
+			ImGui::PopStyleColor();
 		}
 
 		void SubNote(const char* a_text)
 		{
-			if (!a_text)
-				return;
-			ImGui::PushStyleColor(ImGuiCol_Text, kGrey);
-			ImGui::TextWrapped("%s", a_text);
-			ImGui::PopStyleColor();
+			HelpText(a_text);
+		}
+
+		// Label on the left, control on the right, sized from GetFontSize().
+		void UiRow(const char* a_label, bool a_restart = false)
+		{
+			const float em = ImGui::GetFontSize();
+			const float left = ImGui::GetCursorPosX();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(a_label);
+			if (a_restart) {
+				ImGui::SameLine();
+				ImGui::TextColored(kYellow, "[restart]");
+			}
+			ImGui::SameLine(left + em * 13.0f);
+			ImVec2 avail{};
+			ImGui::GetContentRegionAvail(&avail);
+			ImGui::SetNextItemWidth(avail.x < em * 12.5f ? avail.x : em * 12.5f);
 		}
 
 		bool BoolRow(const char* a_label, std::atomic<bool>& a_value, bool a_restart = false, const char* a_hint = nullptr)
@@ -205,8 +288,7 @@ namespace Menu
 			return warnings;
 		}
 
-		// ---- restart banner -------------------------------------------------------------------
-		void RenderPending(const StatusCopy& a_st)
+		std::vector<std::string> CollectPendingRestarts(const StatusCopy& a_st)
 		{
 			auto& s = Config::Get();
 			const auto& start = Config::Startup();
@@ -216,9 +298,9 @@ namespace Menu
 			if (s.replaceSwapChain.load() != start.replaceSwapChain)
 				pending.push_back(std::format("Replace swap chain: {}", s.replaceSwapChain.load() ? "on" : "off"));
 			if (s.renderSmallerWithEnb.load() != start.renderSmallerWithEnb)
-				pending.push_back(std::format("Render smaller for more FPS: {}", s.renderSmallerWithEnb.load() ? "on" : "off"));
+				pending.push_back(std::format("ENB Quality: {}", s.renderSmallerWithEnb.load() ? "scaled" : "Native (100%)"));
 			else if (s.renderSmallerWithEnb.load() && s.enbQuality.load() != start.enbQuality)
-				pending.push_back("Render size (ENB)");
+				pending.push_back("ENB Quality");
 			if (s.enbTextureSharpening.load() != start.enbTextureSharpening)
 				pending.push_back(std::format("Texture sharpening: {}", s.enbTextureSharpening.load() ? "on" : "off"));
 			if (s.spoofNvidia.load() != start.spoofNvidia)
@@ -227,71 +309,139 @@ namespace Menu
 				pending.push_back(std::format("OptiScaler passthrough: {}", s.optiScaler.load() ? "on" : "off"));
 			if (s.upscalerBackend.load() == 2 && !a_st.streamlineLoaded && start.upscalerBackend != 2)
 				pending.push_back("DLSS upscaler (NVIDIA Streamline loads at startup)");
-			if (pending.empty())
-				return;
-			ImGui::TextColored(kYellow, "Restart Skyrim to apply:");
-			for (const auto& p : pending)
-				ImGui::BulletText("%s", p.c_str());
-			ImGui::Spacing();
+			return pending;
 		}
 
 		// ---- compact top status strip ---------------------------------------------------------
 		void RenderHeader(const StatusCopy& a_st)
 		{
 			auto& s = Config::Get();
-			ImGui::Text("Slop Upscaling and Framegen %s", Config::kVersion);
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|");
-			ImGui::SameLine();
-			ImGui::Text("Mode:");
-			ImGui::SameLine();
-			ImGui::TextColored(kGreen, "%s", a_st.enb ? "ENB" : "Non-ENB");
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|");
-			ImGui::SameLine();
-			if (ImGui::Button("Save"))
-				Config::Save();
-			ImGui::SameLine();
-			if (Config::dirty.load())
-				ImGui::TextColored(kYellow, "Unsaved (auto-saves on close)");
-			else
-				ImGui::TextColored(kGrey, "Saved");
-
 			const auto diag = Diagnostics::Current();
 			const bool optiOk = (a_st.optiScalerState == Config::OptiScalerState::kOk);
 			const bool optiFg = optiOk && a_st.optiScalerRoles.find("+ FG") != std::string::npos;
+
+			struct Seg
+			{
+				std::string text;
+				ImVec4 color;
+			};
+			std::vector<Seg> segs;
+
 			if (!s.upscaling.load()) {
-				ImGui::TextColored(kGrey, "Upscaler: off (game TAA)");
+				segs.push_back({ "Upscaling off (game TAA)", kGrey });
 			} else if (optiOk) {
-				ImGui::TextColored(kGreen, "Upscaler: OptiScaler (%ux%u -> %ux%u)", a_st.rw, a_st.rh, a_st.dw, a_st.dh);
+				segs.push_back({ "OptiScaler", kGreen });
+				segs.push_back({ std::format("{}x{} -> {}x{}", a_st.rw, a_st.rh, a_st.dw, a_st.dh), kWhite });
 			} else {
 				const auto kind = a_st.enb ? std::min(s.enbUpscalerBackend.load(), 1u) : std::min(s.upscalerBackend.load(), 2u);
 				const bool match = a_st.upscalerProvider.find(kind == 0 ? "FSR" : kind == 1 ? "XeSS" : "DLSS") != std::string::npos;
-				ImGui::TextColored(match ? kGreen : kYellow, "Upscaler: %s (%ux%u -> %ux%u)",
-					a_st.upscalerProvider.c_str(), a_st.rw, a_st.rh, a_st.dw, a_st.dh);
+				segs.push_back({ a_st.upscalerProvider, match ? kGreen : kYellow });
+				segs.push_back({ std::format("{}x{} -> {}x{}", a_st.rw, a_st.rh, a_st.dw, a_st.dh), kWhite });
 			}
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|");
-			ImGui::SameLine();
-			if (!a_st.proxyActive)
-				ImGui::TextColored(kRed, "FG: unavailable");
-			else
-				ImGui::TextColored(a_st.generating ? kGreen : kYellow, "FG: %s (%s)",
-					optiFg ? "OptiScaler" : a_st.frameGenProvider.c_str(), a_st.frameGenState.c_str());
 
-			ImGui::Text("FPS: %.1f real -> %.1f shown%s (1%% low %.1f)",
-				diag.realFps, diag.shownFps, diag.shownMeasured ? "" : " est.", diag.lowFps);
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|  %s (%.0f Hz)", a_st.gpu.c_str(), a_st.refresh);
+			if (!a_st.proxyActive) {
+				segs.push_back({ std::format("{:.0f} FPS", diag.realFps), kWhite });
+				segs.push_back({ "FG unavailable", kRed });
+			} else if (!s.frameGeneration.load() && !optiFg) {
+				segs.push_back({ std::format("{:.0f} FPS", diag.realFps), kWhite });
+				segs.push_back({ "FG off", kGrey });
+			} else {
+				if (a_st.generating)
+					segs.push_back({ std::format("{:.0f} -> {:.0f} FPS{}", diag.realFps, diag.shownFps, diag.shownMeasured ? "" : " est."), kGreen });
+				else
+					segs.push_back({ std::format("{:.0f} FPS", diag.realFps), kWhite });
+				segs.push_back({ std::format("FG: {} ({})", optiFg ? "OptiScaler" : a_st.frameGenProvider.c_str(), a_st.frameGenState),
+					a_st.generating ? kGreen : kYellow });
+			}
+			segs.push_back({ a_st.enb ? "ENB" : "Non-ENB", kBlue });
 
-			ImGui::TextColored(kGrey, "All settings apply live unless marked [restart]. Hover any option or open Guide for help.");
+			ImVec2 avail{};
+			ImGui::GetContentRegionAvail(&avail);
+			const float startX = ImGui::GetCursorPosX();
+			const float maxX = startX + avail.x;
+			ImVec2 sepSz{};
+			ImGui::CalcTextSize(&sepSz, " | ", nullptr, false, -1.0f);
 
-			if (!a_st.notes.empty())
-				ImGui::TextColored(kYellow, "%s", a_st.notes.c_str());
+			ImGui::BeginGroup();
+			for (std::size_t i = 0; i < segs.size(); ++i) {
+				ImVec2 sz{};
+				ImGui::CalcTextSize(&sz, segs[i].text.c_str(), nullptr, false, -1.0f);
+				if (i > 0) {
+					const float curX = ImGui::GetCursorPosX();
+					if (curX + sepSz.x + sz.x <= maxX) {
+						ImGui::SameLine();
+						ImGui::TextColored(kGrey, "|");
+						ImGui::SameLine();
+					}
+				}
+				ImGui::TextColored(segs[i].color, "%s", segs[i].text.c_str());
+			}
+			ImGui::EndGroup();
+			Tip(std::format("1% low: {:.1f} FPS\nGPU: {} ({:.0f} Hz)\nSlop Upscaling and Framegen {}",
+				diag.lowFps, a_st.gpu, a_st.refresh, Config::kVersion).c_str());
+
 			if (!a_st.error.empty())
 				ImGui::TextColored(kRed, "%s", a_st.error.c_str());
 
-			RenderPending(a_st);
+			struct Issue
+			{
+				std::string text;
+				std::optional<TabId> tab;
+			};
+			std::vector<Issue> issues;
+			for (const auto& w : CachedEnbWarnings())
+				issues.push_back({ w, TabId::kGeneral });
+			const auto ourCap = static_cast<double>(s.fpsCap.load());
+			for (const auto& l : CachedLimiters()) {
+				if (l.active && l.fps > 0.0 && (ourCap == 0.0 || l.fps < ourCap - 0.5))
+					issues.push_back({ std::format("{} is limiting FPS to {:.0f}", l.name, l.fps), TabId::kAdvanced });
+			}
+			for (const auto& c : Diagnostics::Conflicts()) {
+				if (c.area != "Info")
+					issues.push_back({ std::format("{}: {}", c.name, c.effect), TabId::kAdvanced });
+			}
+			if (!a_st.notes.empty())
+				issues.push_back({ a_st.notes, TabId::kAdvanced });
+			if (Config::saveFailed.load())
+				issues.push_back({ "Could not save FSR4Standalone.ini (check file permissions or read-only flag).", std::nullopt });
+
+			if (!issues.empty()) {
+				if (issues.size() == 1)
+					ImGui::TextColored(kYellow, "! %s", issues[0].text.c_str());
+				else
+					ImGui::TextColored(kYellow, "! %zu issues", issues.size());
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Show##issuesBtn"))
+					ImGui::OpenPopup("##issuesPopup");
+				if (ImGui::BeginPopup("##issuesPopup")) {
+					for (std::size_t i = 0; i < issues.size(); ++i) {
+						ImGui::BulletText("%s", issues[i].text.c_str());
+						if (issues[i].tab) {
+							ImGui::SameLine();
+							if (ImGui::SmallButton(std::format("Open##iss_{}", i).c_str())) {
+								pendingTab = *issues[i].tab;
+								ImGui::CloseCurrentPopup();
+							}
+						}
+					}
+					ImGui::EndPopup();
+				}
+			}
+
+			const auto pending = CollectPendingRestarts(a_st);
+			if (!pending.empty()) {
+				ImGui::TextColored(kYellow, "%zu %s need%s a restart",
+					pending.size(), pending.size() == 1 ? "change" : "changes", pending.size() == 1 ? "s" : "");
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Show##restartBtn"))
+					ImGui::OpenPopup("##restartPopup");
+				if (ImGui::BeginPopup("##restartPopup")) {
+					ImGui::TextColored(kYellow, "Restart Skyrim to apply:");
+					for (const auto& p : pending)
+						ImGui::BulletText("%s", p.c_str());
+					ImGui::EndPopup();
+				}
+			}
 		}
 
 		// ---- Tab 1: General (everyday controls + collapsible Advanced sections) ---------------
@@ -309,172 +459,351 @@ namespace Menu
 		void RenderGeneralTab(const StatusCopy& a_st)
 		{
 			auto& s = Config::Get();
+			const float em = ImGui::GetFontSize();
+			const int refreshVrr = a_st.refresh > 1.0 ? std::max(30, static_cast<int>(a_st.refresh) - 3) : 0;
 
-			ImGui::SeparatorText(a_st.enb ? "Upscaling & Anti-Aliasing (ENB)" : "Upscaling & Anti-Aliasing");
-			SubNote("Smooths jagged edges and can render at lower resolution for higher FPS.");
-			BoolRow("Enable upscaling / anti-aliasing", s.upscaling, false,
-				"Replaces Skyrim's built-in TAA with the selected upscaler.");
+			// ---- Quick Presets strip ----------------------------------------------------------
+			const auto curKind = a_st.enb ? std::min(s.enbUpscalerBackend.load(), 1u) : std::min(s.upscalerBackend.load(), 2u);
+			const std::uint32_t curQ = a_st.enb ? (s.renderSmallerWithEnb.load() ? std::clamp(s.enbQuality.load(), 1u, 4u) : 0u)
+			                                    : std::min(s.quality.load(), 4u);
+			const std::uint32_t autoKind = (!a_st.enb && NvidiaUsable(a_st)) ? 2u : 0u;
+			const bool fgWanted = a_st.proxyActive && !a_st.optiScalerLoaded;
+			const bool isAuto = s.upscaling.load() && curKind == autoKind && curQ == 1u &&
+			                    (!fgWanted || s.frameGeneration.load()) &&
+			                    (refreshVrr == 0 || s.fpsCap.load() == static_cast<std::uint32_t>(refreshVrr));
+			const bool isMaxQual = s.upscaling.load() && curQ == 0u;
+			const bool isBalanced = s.upscaling.load() && curQ == 2u;
+			const bool isMaxFps = s.upscaling.load() && curQ == 3u;
 
-			if (s.upscaling.load()) {
-				if (a_st.optiScalerLoaded)
-					ImGui::TextColored(kBlue, "OptiScaler active: Slop feeds this upscaler into OptiScaler (pick OptiScaler's output in the OptiScaler tab).");
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted("Presets:");
+			auto presetBtn = [&](const char* a_label, bool a_active, const char* a_tip) -> bool {
+				ImGui::SameLine();
+				if (a_active)
+					ImGui::PushStyleColor(ImGuiCol_Button, *ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+				const bool clicked = ImGui::Button(a_label);
+				if (a_active)
+					ImGui::PopStyleColor();
+				Tip(a_tip);
+				return clicked;
+			};
+			if (presetBtn("Auto", isAuto, "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap.")) {
+				s.upscaling = true;
 				if (a_st.enb) {
-					OptionCombo("Upscaler##enb", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false,
-						"AMD FSR (FSR 3/4) or Intel XeSS. Switches live.");
-					if (s.enbUpscalerBackend.load() == 1u && !a_st.upscalerProvider.starts_with("XeSS") && a_st.upscalerProvider != "not created")
-						ImGui::TextColored(kYellow, "Intel XeSS unavailable; running %s instead.", a_st.upscalerProvider.c_str());
-
-					BoolRow("Render smaller for more FPS", s.renderSmallerWithEnb, true,
-						"Renders Skyrim and ENB at a lower resolution, then upscales to full display size.\n"
-						"Off: runs at native 100% resolution as anti-aliasing.");
-					if (s.renderSmallerWithEnb.load()) {
-						OptionCombo("Render size##enb", s.enbQuality,
-							{ { "Native (100%)", false, "Turn 'Render smaller' off for native" }, { "Quality (67%)" }, { "Balanced (59%)" }, { "Performance (50%)" }, { "Ultra Performance (33%)" } },
-							true, "Internal resolution for Skyrim and ENB when 'Render smaller' is enabled.");
-						SubNote("67% (Quality) = best balance of FPS and clarity; lower % = more FPS. Turn 'Render smaller' off for native 100%.");
-					}
-
-					float sharp = s.enbSharpness.load();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::SliderFloat("Sharpness##enb", &sharp, 0.0f, 1.0f, "%.2f")) {
-						s.enbSharpness = std::clamp(sharp, 0.0f, 1.0f);
-						Config::MarkDirty();
-					}
-					Hint("Contrast-adaptive sharpening (0 = off, 0.50-0.65 = crisp). Works for both FSR and XeSS.");
-
-					for (const auto& w : CachedEnbWarnings())
-						ImGui::TextColored(kYellow, "%s", w.c_str());
+					s.enbUpscalerBackend = 0;
+					s.enbQuality = 1;
+					s.renderSmallerWithEnb = true;
+					s.enbSharpness = 0.50f;
 				} else {
-					const bool nv = NvidiaUsable(a_st);
-					OptionCombo("Upscaler##nonenb", s.upscalerBackend,
-						{ { "AMD FSR", a_st.ffxLoaded, "AMD runtime DLLs not found" },
-							{ "Intel XeSS (any GPU)" },
-							{ "NVIDIA DLSS / DLAA", nv, "Needs an NVIDIA RTX GPU (or GPU spoof below)" } },
-						s.upscalerBackend.load() == 2 && !a_st.streamlineLoaded,
-						"FSR and XeSS switch live. DLSS needs a restart the first time it is selected.");
-
-					static const char* const kQualities[] = { "Native AA (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
-					int q = static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4));
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::Combo("Quality##nonenb", &q, kQualities, 5)) {
-						s.quality = static_cast<std::uint32_t>(std::clamp(q, 0, 4));
-						Config::MarkDirty();
-					}
-					Hint("Lower percentage = higher FPS. Native AA renders at 100% for maximum sharpness.");
-					SubNote("100% (Native AA) = sharpest; 67% (Quality) = best FPS/quality balance.");
-
-					float sharp = s.sharpness.load();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::SliderFloat("Sharpness##nonenb", &sharp, 0.0f, 1.0f, "%.2f")) {
-						s.sharpness = std::clamp(sharp, 0.0f, 1.0f);
-						Config::MarkDirty();
-					}
-					Hint("Contrast-adaptive sharpening (0 = off, 0.50-0.65 = crisp). Works for FSR and XeSS (ignored by DLSS).");
+					s.upscalerBackend = autoKind;
+					s.quality = 1;
+					s.sharpness = 0.50f;
 				}
+				if (a_st.proxyActive && !a_st.optiScalerLoaded)
+					s.frameGeneration = true;
+				if (refreshVrr > 0)
+					s.fpsCap = static_cast<std::uint32_t>(refreshVrr);
+				Config::MarkDirty();
 			}
-
+			if (presetBtn("Max Quality", isMaxQual, "Native 100% anti-aliasing with mild sharpening.")) {
+				s.upscaling = true;
+				if (a_st.enb) {
+					s.renderSmallerWithEnb = false;
+					s.enbSharpness = 0.35f;
+				} else {
+					s.quality = 0;
+					s.sharpness = 0.35f;
+				}
+				Config::MarkDirty();
+			}
+			if (presetBtn("Balanced", isBalanced, "Balanced (59%) render scale for a mix of clarity and FPS.")) {
+				s.upscaling = true;
+				if (a_st.enb) {
+					s.enbQuality = 2;
+					s.renderSmallerWithEnb = true;
+				} else {
+					s.quality = 2;
+				}
+				Config::MarkDirty();
+			}
+			if (presetBtn("Max FPS", isMaxFps, "Performance (50%) render scale for highest FPS.")) {
+				s.upscaling = true;
+				if (a_st.enb) {
+					s.enbQuality = 3;
+					s.renderSmallerWithEnb = true;
+				} else {
+					s.quality = 3;
+				}
+				Config::MarkDirty();
+			}
 			ImGui::Spacing();
-			ImGui::SeparatorText("Frame Generation");
-			SubNote("Generates extra frames between real ones for smoother motion (e.g. 40 real -> 80 shown at 2x).");
-			const bool fgBackendLockedByOpti = a_st.optiScalerLoaded;
-			const bool fgPassthroughByOpti = a_st.optiScalerLoaded && !a_st.optiScalerFeedFsrFg;
-			if (fgPassthroughByOpti)
-				ImGui::TextColored(kBlue, "Controlled by OptiScaler (passthrough mode; FPS readout shows real FPS, not OptiFG).");
-			else if (fgBackendLockedByOpti)
-				ImGui::TextColored(kBlue, "Controlled by OptiScaler (Slop feeds frame data + HUD-less to OptiScaler).");
-			ImGui::BeginDisabled(!a_st.proxyActive || fgPassthroughByOpti);
-			BoolRow("Enable frame generation", s.frameGeneration, false,
-				"Generates intermediate frames to multiply displayed smoothness.");
-			ImGui::EndDisabled();
-			if (!a_st.proxyActive)
-				ImGui::TextColored(kRed, "Unavailable this session: %s", a_st.frameGenState.c_str());
 
-			ImGui::BeginDisabled(fgBackendLockedByOpti);
-			const bool nv = NvidiaUsable(a_st);
-			OptionCombo("Frame generator", s.frameGenBackend,
-				{ { "AMD FSR FG (any GPU, 2x)" },
-					{ "Intel XeFG (best on Intel Arc)" },
-					{ "NVIDIA DLSS-G (RTX 40/50)", nv, "Needs an NVIDIA RTX 40/50 GPU" } },
-				s.frameGenBackend.load() == 2 && !a_st.streamlineLoaded,
-				"FSR FG and XeFG switch live. DLSS-G needs a restart the first time it is selected.");
-
-			const auto wantedFg = std::min(s.frameGenBackend.load(), 2u);
-			const bool restartPending = wantedFg == 2 && !a_st.streamlineLoaded;
-			const bool activeIsFsr = a_st.frameGenProvider.starts_with("FSR");
-			if (wantedFg != 0 && (restartPending || !activeIsFsr)) {
-				const std::uint32_t maxGen = restartPending ? 3u : std::min(3u, a_st.maxGenerated);
-				std::vector<std::string> labels;
-				for (std::uint32_t i = 1; i <= maxGen; ++i)
-					labels.push_back(std::format("{}x", i + 1));
-				int m = static_cast<int>(std::clamp<std::uint32_t>(s.dlssgGenerated.load(), 1, maxGen)) - 1;
-				ImGui::SetNextItemWidth(kControlWidth);
-				if (ImGui::BeginCombo("Multiplier", labels[static_cast<std::size_t>(m)].c_str())) {
-					for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
-						if (ImGui::Selectable(labels[static_cast<std::size_t>(i)].c_str(), i == m)) {
-							s.dlssgGenerated = static_cast<std::uint32_t>(i + 1);
+			// ---- 1. Upscaler ------------------------------------------------------------------
+			UiRow("Upscaler");
+			if (a_st.enb) {
+				const char* const kLabels[] = { "Off", "AMD FSR", "Intel XeSS" };
+				const std::uint32_t b = std::min(s.enbUpscalerBackend.load(), 1u);
+				const int curIdx = s.upscaling.load() ? static_cast<int>(b + 1) : 0;
+				if (ImGui::BeginCombo("##upscaler", kLabels[curIdx])) {
+					for (int i = 0; i < 3; ++i) {
+						if (ImGui::Selectable(kLabels[i], i == curIdx)) {
+							if (i == 0) {
+								s.upscaling = false;
+							} else {
+								s.enbUpscalerBackend = static_cast<std::uint32_t>(i - 1);
+								s.upscaling = true;
+							}
 							Config::MarkDirty();
 						}
 					}
 					ImGui::EndCombo();
 				}
-				Hint("Total frames displayed per real rendered frame (2x = 1 generated, 3x = 2, 4x = 3).");
-			}
-			ImGui::EndDisabled();
-
-			ImGui::Spacing();
-			ImGui::SeparatorText("OptiScaler");
-			SubNote("Optional wrapper for FSR 4 / OptiFG and extra tweaks. Leave off unless you installed OptiScaler.");
-			BoolRow("Enable OptiScaler", s.optiScaler, true,
-				"Loads Data\\OptiScaler\\OptiScaler.asi (rename OptiScaler's DLL to OptiScaler.asi) and hands upscaling & frame generation to OptiScaler.\n"
-				"Configure OptiScaler in the OptiScaler tab, or press Insert in-game.");
-			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
-			if (optiChanged) {
-				ImGui::TextColored(kYellow, "OptiScaler: restart required (currently: %s)", a_st.optiScalerStatus.c_str());
-			} else if (a_st.optiScalerLoaded || s.optiScaler.load()) {
-				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "OptiScaler: %s", a_st.optiScalerStatus.c_str());
+				Tip("Replaces Skyrim's built-in TAA with AMD FSR or Intel XeSS. Off restores game TAA.");
 			} else {
-				ImGui::TextColored(kGrey, "OptiScaler: off (place OptiScaler.asi + OptiScaler.ini in Data\\OptiScaler\\)");
+				const bool nv = NvidiaUsable(a_st);
+				const std::uint32_t b = std::min(s.upscalerBackend.load(), 2u);
+				const int curIdx = s.upscaling.load() ? static_cast<int>(b + 1) : 0;
+				struct UpOpt { const char* label; bool ok; const char* why; };
+				const UpOpt opts[] = {
+					{ "Off", true, nullptr },
+					{ "AMD FSR", a_st.ffxLoaded, "AMD runtime DLLs not found" },
+					{ "Intel XeSS (any GPU)", true, nullptr },
+					{ "NVIDIA DLSS / DLAA", nv, "Needs an NVIDIA RTX GPU (or GPU spoof in Advanced)" }
+				};
+				if (ImGui::BeginCombo("##upscaler", opts[curIdx].label)) {
+					for (int i = 0; i < 4; ++i) {
+						const bool sel = (i == curIdx);
+						const ImGuiSelectableFlags flags = opts[i].ok ? 0 : ImGuiSelectableFlags_Disabled;
+						if (ImGui::Selectable(opts[i].label, sel, flags)) {
+							if (i == 0) {
+								s.upscaling = false;
+							} else {
+								s.upscalerBackend = static_cast<std::uint32_t>(i - 1);
+								s.upscaling = true;
+							}
+							Config::MarkDirty();
+						}
+						if (!opts[i].ok && opts[i].why)
+							Tip(opts[i].why);
+					}
+					ImGui::EndCombo();
+				}
+				Tip("Replaces Skyrim's built-in TAA. FSR and XeSS switch live; DLSS needs a restart the first time.");
+			}
+			if (s.upscaling.load() && a_st.optiScalerLoaded) {
+				ImGui::SameLine();
+				ImGui::TextColored(kBlue, "Feeds OptiScaler");
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Open##optiUp"))
+					pendingTab = TabId::kOptiScaler;
+				Tip("Slop feeds this upscaler into OptiScaler. Pick OptiScaler's output in the OptiScaler tab.");
 			}
 
-			ImGui::Spacing();
-			ImGui::SeparatorText("FPS Limit");
-			SubNote("Caps displayed FPS. On FreeSync/G-Sync monitors, click the (VRR) button.");
-			if (s.forceUnlockFramerate.load()) {
-				ImGui::TextColored(kYellow, "Force override VSync & FPS cap is enabled (see VSync, Overrides & Other Limiters below).");
+			// ---- 2. Quality -------------------------------------------------------------------
+			const bool upEnabled = s.upscaling.load();
+			ImGui::BeginDisabled(!upEnabled);
+			UiRow("Quality", a_st.enb);
+			if (a_st.enb) {
+				static const char* const kEnbQualities[] = { "Native (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
+				const int curQ = s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0;
+				if (ImGui::BeginCombo("##quality", kEnbQualities[curQ])) {
+					for (int i = 0; i < 5; ++i) {
+						if (ImGui::Selectable(kEnbQualities[i], i == curQ)) {
+							if (i == 0) {
+								s.renderSmallerWithEnb = false;
+							} else {
+								s.enbQuality = static_cast<std::uint32_t>(i);
+								s.renderSmallerWithEnb = true;
+							}
+							Config::MarkDirty();
+						}
+					}
+					ImGui::EndCombo();
+				}
+				Tip("Native (100%) runs full-res anti-aliasing. Lower percentages render Skyrim and ENB smaller for higher FPS.");
 			} else {
-				int cap = static_cast<int>(s.fpsCap.load());
-				ImGui::SetNextItemWidth(140.0f);
-				if (ImGui::InputInt("FPS cap (0 = off)", &cap, 1, 10)) {
-					s.fpsCap = static_cast<std::uint32_t>(std::clamp(cap, 0, 1000));
+				static const char* const kQualities[] = { "Native AA (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
+				int q = static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4));
+				if (ImGui::Combo("##quality", &q, kQualities, 5)) {
+					s.quality = static_cast<std::uint32_t>(std::clamp(q, 0, 4));
 					Config::MarkDirty();
 				}
-				Hint("Caps displayed frames (with 2x FG, 140 cap = 70 real FPS).");
-				if (a_st.refresh > 1.0) {
-					const int vrr = std::max(30, static_cast<int>(a_st.refresh) - 3);
-					ImGui::SameLine();
-					if (ImGui::Button(std::format("{} (VRR)", vrr).c_str())) {
-						s.fpsCap = static_cast<std::uint32_t>(vrr);
-						Config::MarkDirty();
+				Tip("Native AA (100%) is sharpest; Quality (67%) gives the best FPS/clarity balance.");
+			}
+
+			// ---- 3. Sharpness -----------------------------------------------------------------
+			UiRow("Sharpness");
+			float sharp = a_st.enb ? s.enbSharpness.load() : s.sharpness.load();
+			if (ImGui::SliderFloat("##sharpness", &sharp, 0.0f, 1.0f, "%.2f")) {
+				const float clamped = std::clamp(sharp, 0.0f, 1.0f);
+				if (a_st.enb)
+					s.enbSharpness = clamped;
+				else
+					s.sharpness = clamped;
+				Config::MarkDirty();
+			}
+			Tip(a_st.optiScalerLoaded
+				? "Contrast-adaptive sharpening (0 = off, 0.50-0.65 = crisp). OptiScaler's Override Sharpness may replace this value."
+				: "Contrast-adaptive sharpening (0 = off, 0.50-0.65 = crisp). Ignored by NVIDIA DLSS.");
+			ImGui::EndDisabled();
+
+			// ---- 4. Frame generation ----------------------------------------------------------
+			const bool fgPassthroughByOpti = a_st.optiScalerLoaded && !a_st.optiScalerFeedFsrFg;
+			const bool fgFedBySlop = a_st.optiScalerLoaded && a_st.optiScalerFeedFsrFg;
+
+			if (!a_st.proxyActive) {
+				ImGui::BeginDisabled();
+				UiRow("Frame generation");
+				if (ImGui::BeginCombo("##fg", "Unavailable"))
+					ImGui::EndCombo();
+				Tip("Unavailable this session. Enable 'Replace swap chain' in Advanced > Frame Generation & Pacing.");
+				ImGui::EndDisabled();
+			} else if (fgPassthroughByOpti) {
+				UiRow("Frame generation");
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextColored(kBlue, "Managed by OptiScaler");
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Open##optiFgPass"))
+					pendingTab = TabId::kOptiScaler;
+				Tip("OptiScaler owns frame generation in passthrough mode.");
+			} else if (fgFedBySlop) {
+				UiRow("Frame generation");
+				const char* const kOptiFgOpts[] = { "Off", "On (via OptiScaler)" };
+				const int idx = s.frameGeneration.load() ? 1 : 0;
+				if (ImGui::BeginCombo("##fg", kOptiFgOpts[idx])) {
+					for (int i = 0; i < 2; ++i) {
+						if (ImGui::Selectable(kOptiFgOpts[i], i == idx)) {
+							s.frameGeneration = (i == 1);
+							Config::MarkDirty();
+						}
 					}
-					Hint("Sets cap to monitor refresh minus 3 FPS (recommended for FreeSync/G-Sync).");
-					ImGui::SameLine();
-					if (ImGui::Button("Off")) {
+					ImGui::EndCombo();
+				}
+				Tip("Slop feeds FSR FG + HUD-less frame data to OptiScaler.");
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Open##optiFgFed"))
+					pendingTab = TabId::kOptiScaler;
+			} else {
+				const bool nv = NvidiaUsable(a_st);
+				const std::uint32_t b = std::min(s.frameGenBackend.load(), 2u);
+				const int curIdx = s.frameGeneration.load() ? static_cast<int>(b + 1) : 0;
+				struct FgOpt { const char* label; bool ok; const char* why; };
+				const FgOpt opts[] = {
+					{ "Off", true, nullptr },
+					{ "AMD FSR FG (any GPU, 2x)", true, nullptr },
+					{ "Intel XeFG (best on Intel Arc)", true, nullptr },
+					{ "NVIDIA DLSS-G (RTX 40/50)", nv, "Needs an NVIDIA RTX 40/50 GPU" }
+				};
+				UiRow("Frame generation");
+				if (ImGui::BeginCombo("##fg", opts[curIdx].label)) {
+					for (int i = 0; i < 4; ++i) {
+						const bool sel = (i == curIdx);
+						const ImGuiSelectableFlags flags = opts[i].ok ? 0 : ImGuiSelectableFlags_Disabled;
+						if (ImGui::Selectable(opts[i].label, sel, flags)) {
+							if (i == 0) {
+								s.frameGeneration = false;
+							} else {
+								s.frameGenBackend = static_cast<std::uint32_t>(i - 1);
+								s.frameGeneration = true;
+							}
+							Config::MarkDirty();
+						}
+						if (!opts[i].ok && opts[i].why)
+							Tip(opts[i].why);
+					}
+					ImGui::EndCombo();
+				}
+				Tip("Generates intermediate frames for smoother motion. FSR FG and XeFG switch live; DLSS-G needs a restart the first time.");
+
+				const bool restartPending = (b == 2 && !a_st.streamlineLoaded);
+				const bool activeIsFsr = a_st.frameGenProvider.starts_with("FSR");
+				if (s.frameGeneration.load() && b != 0 && (restartPending || !activeIsFsr)) {
+					const std::uint32_t maxGen = restartPending ? 3u : std::min(3u, a_st.maxGenerated);
+					std::vector<std::string> labels;
+					for (std::uint32_t i = 1; i <= maxGen; ++i)
+						labels.push_back(std::format("{}x", i + 1));
+					int m = static_cast<int>(std::clamp<std::uint32_t>(s.dlssgGenerated.load(), 1, maxGen)) - 1;
+					UiRow("Multiplier");
+					if (ImGui::BeginCombo("##fgmult", labels[static_cast<std::size_t>(m)].c_str())) {
+						for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+							if (ImGui::Selectable(labels[static_cast<std::size_t>(i)].c_str(), i == m)) {
+								s.dlssgGenerated = static_cast<std::uint32_t>(i + 1);
+								Config::MarkDirty();
+							}
+						}
+						ImGui::EndCombo();
+					}
+					Tip("Total frames displayed per real rendered frame (2x = 1 generated, 3x = 2, 4x = 3).");
+				}
+			}
+
+			// ---- 5. FPS limit -----------------------------------------------------------------
+			if (s.forceUnlockFramerate.load()) {
+				UiRow("FPS limit");
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextColored(kYellow, "Unlocked in Advanced");
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Open##fpsUnlock"))
+					pendingTab = TabId::kAdvanced;
+				Tip("Force override VSync & FPS cap is enabled in Advanced > Frame Generation & Pacing.");
+			} else {
+				static bool customCapOpen = false;
+				static int capDraft = 60;
+				const std::uint32_t curCap = s.fpsCap.load();
+				const bool hasVrr = refreshVrr > 0;
+				const bool matchesVrr = hasVrr && curCap == static_cast<std::uint32_t>(refreshVrr);
+				int mode = 0;
+				if (customCapOpen)
+					mode = hasVrr ? 2 : 1;
+				else if (curCap == 0)
+					mode = 0;
+				else if (matchesVrr)
+					mode = 1;
+				else
+					mode = hasVrr ? 2 : 1;
+
+				const std::string matchLabel = hasVrr ? std::format("Match display ({})", refreshVrr) : std::string();
+				const char* preview = mode == 0 ? "Off" : (hasVrr && mode == 1 ? matchLabel.c_str() : "Custom");
+
+				UiRow("FPS limit");
+				if (ImGui::BeginCombo("##fpslimit", preview)) {
+					if (ImGui::Selectable("Off", mode == 0)) {
+						customCapOpen = false;
 						s.fpsCap = 0;
 						Config::MarkDirty();
 					}
-				}
-				const auto ourCap = static_cast<double>(s.fpsCap.load());
-				for (const auto& l : CachedLimiters()) {
-					if (l.active && l.fps > 0.0 && (ourCap == 0.0 || l.fps < ourCap - 0.5)) {
-						ImGui::TextColored(kYellow, "Note: %s is limiting FPS to %.0f (see VSync, Overrides & Other Limiters below).", l.name.c_str(), l.fps);
-						break;
+					if (hasVrr && ImGui::Selectable(matchLabel.c_str(), mode == 1)) {
+						customCapOpen = false;
+						s.fpsCap = static_cast<std::uint32_t>(refreshVrr);
+						Config::MarkDirty();
 					}
+					if (ImGui::Selectable("Custom", mode == (hasVrr ? 2 : 1))) {
+						customCapOpen = true;
+						const int nextCap = curCap > 0 ? static_cast<int>(curCap) : 60;
+						capDraft = nextCap;
+						if (curCap == 0) {
+							s.fpsCap = static_cast<std::uint32_t>(nextCap);
+							Config::MarkDirty();
+						}
+					}
+					ImGui::EndCombo();
+				}
+				Tip("Caps displayed frames (with 2x FG, 140 cap = 70 real FPS). Match display sets refresh - 3 for VRR.");
+
+				if (mode == (hasVrr ? 2 : 1)) {
+					if (!customCapOpen)
+						capDraft = static_cast<int>(curCap);
+					UiRow("Custom FPS");
+					ImGui::SetNextItemWidth(em * 8.0f);
+					const bool enter = ImGui::InputInt("##fpscustom", &capDraft, 1, 10, ImGuiInputTextFlags_EnterReturnsTrue);
+					if (enter || ImGui::IsItemDeactivatedAfterEdit()) {
+						capDraft = std::clamp(capDraft, 0, 1000);
+						s.fpsCap = static_cast<std::uint32_t>(capDraft);
+						Config::MarkDirty();
+					}
+					Tip("Press Enter or click away to apply (0 - 1000, 0 = off).");
 				}
 			}
-
-			ImGui::Spacing();
-			ImGui::SeparatorText("Advanced");
-			RenderAdvancedSections(a_st);
 		}
 
 		// ---- Tab 2: Overlay & Hotkeys ---------------------------------------------------------
@@ -482,38 +811,135 @@ namespace Menu
 		{
 			auto& s = Config::Get();
 
-			ImGui::SeparatorText("Performance Overlay");
-			BoolRow("Show performance overlay", s.showOverlay, false,
-				"Displays a compact live stats widget in the corner of the screen.");
-			OptionCombo("Position", s.overlayCorner, { { "Top left" }, { "Top right" }, { "Bottom left" }, { "Bottom right" } }, false);
-			OptionCombo("Size", s.overlaySize, { { "Small" }, { "Normal" }, { "Large" } }, false);
+			struct OverlayToggleSet
+			{
+				bool version, realFps, shownFps, frameTime, lows, graph, upscaler, frameGen, latency, gpu, vram, cpu, ram, gpuTime;
+				bool operator==(const OverlayToggleSet&) const = default;
+			};
+			constexpr OverlayToggleSet kMinimal{ false, true, true, false, true, false, false, false, false, false, false, false, false, false };
+			constexpr OverlayToggleSet kStandard{ false, true, true, false, true, true, true, true, false, false, false, false, false, false };
+			constexpr OverlayToggleSet kFull{ true, true, true, true, true, true, true, true, true, true, true, true, true, true };
 
-			ImGui::Spacing();
-			ImGui::Text("Displayed metrics:");
-			if (ImGui::BeginTable("overlayItems", 2, ImGuiTableFlags_SizingStretchProp)) {
-				auto item = [](const char* a_label, std::atomic<bool>& a_value) {
-					ImGui::TableNextColumn();
-					bool v = a_value.load();
-					if (ImGui::Checkbox(a_label, &v)) {
-						a_value = v;
-						Config::MarkDirty();
-					}
+			auto readSet = [&]() -> OverlayToggleSet {
+				return {
+					s.overlayVersion.load(), s.overlayRealFps.load(), s.overlayShownFps.load(),
+					s.overlayFrameTime.load(), s.overlayLows.load(), s.overlayGraph.load(),
+					s.overlayUpscaler.load(), s.overlayFrameGen.load(), s.overlayLatency.load(),
+					s.overlayGpu.load(), s.overlayVram.load(), s.overlayCpu.load(),
+					s.overlayRam.load(), s.overlayGpuTime.load()
 				};
-				item("Version header", s.overlayVersion);
-				item("Real FPS", s.overlayRealFps);
-				item("Shown FPS (with generated)", s.overlayShownFps);
-				item("Frame time (ms)", s.overlayFrameTime);
-				item("1% low FPS", s.overlayLows);
-				item("Frame-time graph", s.overlayGraph);
-				item("Upscaler + resolution", s.overlayUpscaler);
-				item("Frame generator + state", s.overlayFrameGen);
-				item("Low latency mode", s.overlayLatency);
-				item("GPU name", s.overlayGpu);
-				item("VRAM usage", s.overlayVram);
-				item("CPU usage (system + game)", s.overlayCpu);
-				item("RAM usage (game + system)", s.overlayRam);
-				item("GPU time (AA / FG)", s.overlayGpuTime);
-				ImGui::EndTable();
+			};
+			auto writeSet = [&](const OverlayToggleSet& t) {
+				s.overlayVersion = t.version;
+				s.overlayRealFps = t.realFps;
+				s.overlayShownFps = t.shownFps;
+				s.overlayFrameTime = t.frameTime;
+				s.overlayLows = t.lows;
+				s.overlayGraph = t.graph;
+				s.overlayUpscaler = t.upscaler;
+				s.overlayFrameGen = t.frameGen;
+				s.overlayLatency = t.latency;
+				s.overlayGpu = t.gpu;
+				s.overlayVram = t.vram;
+				s.overlayCpu = t.cpu;
+				s.overlayRam = t.ram;
+				s.overlayGpuTime = t.gpuTime;
+				Config::MarkDirty();
+			};
+
+			static bool customOverlayOpen = false;
+			static std::optional<OverlayToggleSet> savedCustom;
+
+			const OverlayToggleSet cur = readSet();
+			int presetIdx = 4;  // Custom
+			if (!s.showOverlay.load())
+				presetIdx = 0;
+			else if (!customOverlayOpen) {
+				if (cur == kMinimal)
+					presetIdx = 1;
+				else if (cur == kStandard)
+					presetIdx = 2;
+				else if (cur == kFull)
+					presetIdx = 3;
+			}
+			const bool isCustom = (presetIdx == 4);
+
+			static const char* const kOverlayNames[] = { "Off", "Minimal", "Standard", "Full", "Custom" };
+			ImGui::SeparatorText("Performance Overlay");
+			UiRow("Overlay");
+			if (ImGui::BeginCombo("##overlayPreset", kOverlayNames[presetIdx])) {
+				for (int i = 0; i < 5; ++i) {
+					if (ImGui::Selectable(kOverlayNames[i], i == presetIdx)) {
+						if (i == 0) {
+							customOverlayOpen = false;
+							s.showOverlay = false;
+							Config::MarkDirty();
+						} else if (i == 4) {
+							customOverlayOpen = true;
+							if (savedCustom)
+								writeSet(*savedCustom);
+							s.showOverlay = true;
+							Config::MarkDirty();
+						} else {
+							if (cur != kMinimal && cur != kStandard && cur != kFull)
+								savedCustom = cur;
+							customOverlayOpen = false;
+							writeSet(i == 1 ? kMinimal : (i == 2 ? kStandard : kFull));
+							s.showOverlay = true;
+							Config::MarkDirty();
+						}
+					}
+				}
+				ImGui::EndCombo();
+			}
+			Tip("Minimal = FPS + 1% low; Standard = + graph, upscaler & FG; Full = all 14 metrics; Custom = pick individually.");
+
+			UiRow("Position");
+			static const char* const kCorners[] = { "Top left", "Top right", "Bottom left", "Bottom right" };
+			int corner = static_cast<int>(std::min<std::uint32_t>(s.overlayCorner.load(), 3));
+			if (ImGui::Combo("##overlayCorner", &corner, kCorners, 4)) {
+				s.overlayCorner = static_cast<std::uint32_t>(corner);
+				Config::MarkDirty();
+			}
+
+			UiRow("Size");
+			static const char* const kSizes[] = { "Small", "Normal", "Large" };
+			int sz = static_cast<int>(std::min<std::uint32_t>(s.overlaySize.load(), 2));
+			if (ImGui::Combo("##overlaySize", &sz, kSizes, 3)) {
+				s.overlaySize = static_cast<std::uint32_t>(sz);
+				Config::MarkDirty();
+			}
+
+			if (isCustom) {
+				ImGui::Spacing();
+				ImGui::TextUnformatted("Displayed metrics:");
+				if (ImGui::BeginTable("overlayItems", 2, ImGuiTableFlags_SizingStretchProp)) {
+					auto item = [&](const char* a_label, std::atomic<bool>& a_value) {
+						ImGui::TableNextColumn();
+						bool v = a_value.load();
+						if (ImGui::Checkbox(a_label, &v)) {
+							a_value = v;
+							customOverlayOpen = true;
+							savedCustom = readSet();
+							Config::MarkDirty();
+						}
+					};
+					item("Version header", s.overlayVersion);
+					item("Real FPS", s.overlayRealFps);
+					item("Shown FPS (with generated)", s.overlayShownFps);
+					item("Frame time (ms)", s.overlayFrameTime);
+					item("1% low FPS", s.overlayLows);
+					item("Frame-time graph", s.overlayGraph);
+					item("Upscaler + resolution", s.overlayUpscaler);
+					item("Frame generator + state", s.overlayFrameGen);
+					item("Low latency mode", s.overlayLatency);
+					item("GPU name", s.overlayGpu);
+					item("VRAM usage", s.overlayVram);
+					item("CPU usage (system + game)", s.overlayCpu);
+					item("RAM usage (game + system)", s.overlayRam);
+					item("GPU time (AA / FG)", s.overlayGpuTime);
+					ImGui::EndTable();
+				}
 			}
 
 			ImGui::Spacing();
@@ -525,52 +951,20 @@ namespace Menu
 			HotkeyRow("Toggle overlay", s.toggleOverlay);
 		}
 
-		// ---- Advanced collapsible sections (shown at the bottom of General) -------------------
-		void RenderAdvancedSections(const StatusCopy& a_st)
+		// ---- Tab 4: Advanced (4 collapsible sections) -----------------------------------------
+		void RenderAdvancedTab(const StatusCopy& a_st)
 		{
 			auto& s = Config::Get();
 			const bool nv = NvidiaUsable(a_st);
 
-			ImGui::TextColored(kGrey, "Smart defaults are already set. Most players never need to change anything here.");
+			HelpText("Smart defaults are already set. Most players never need to change anything here.");
 			ImGui::Spacing();
 
-			if (ImGui::CollapsingHeader("Detailed Status")) {
-				if (ImGui::BeginTable("advStatus", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
-					if (!s.upscaling.load()) {
-						Row("Upscaler", kGrey, "off (game TAA)");
-					} else {
-						const auto kind = a_st.enb ? std::min(s.enbUpscalerBackend.load(), 1u) : std::min(s.upscalerBackend.load(), 2u);
-						const std::string wanted = kUpscalerNames[kind];
-						const bool match = a_st.upscalerProvider.find(kind == 0 ? "FSR" : kind == 1 ? "XeSS" : "DLSS") != std::string::npos;
-						Row("Upscaler", match ? kGreen : kYellow, match ? a_st.upscalerProvider : std::format("{} (selected: {})", a_st.upscalerProvider, wanted));
-						Row("Resolution", kWhite, std::format("{}x{} -> {}x{}", a_st.rw, a_st.rh, a_st.dw, a_st.dh));
-					}
-					if (!a_st.proxyActive) {
-						Row("Frame generator", kRed, "none");
-						Row("Frame generation", kRed, a_st.frameGenState);
-					} else {
-						Row("Frame generator", kGreen, a_st.frameGenProvider);
-						Row("Frame generation", a_st.generating ? kGreen : kYellow, a_st.frameGenState);
-						const auto diag = Diagnostics::Current();
-						Row("Frames shown per real", kWhite, diag.generating ? std::format("{}x", diag.generatedPerReal + 1) : std::string("1x"));
-					}
-					Row("GPU time", kWhite, std::format("upscaling/AA {:.2f} ms, frame gen {:.2f} ms",
-						Interop::GpuMs(Interop::kScopeUpscale), Interop::GpuMs(Interop::kScopeFrameGen)));
-					Row("Display", kWhite, std::format("{:.0f} Hz", a_st.refresh));
-					Row("GPU", kWhite, a_st.gpu);
-					if (a_st.enb)
-						Row("ENB session", kWhite, a_st.presentUpscaling ? std::format("render smaller (LOD bias {:.2f})", a_st.textureLodBias) : std::string("native AA"));
-					if (s.neuralRendering.load())
-						Row("Neural Rendering", kWhite, a_st.neuralRendering);
-					ImGui::EndTable();
-				}
-			}
-
-			if (ImGui::CollapsingHeader("Upscaler Fine-Tuning")) {
+			if (ImGui::CollapsingHeader("Upscaler")) {
 				if (a_st.enb) {
 					const auto current = Config::GetEnbUpscalerVersion();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::BeginCombo("FSR version (ENB)", current.c_str())) {
+					UiRow("FSR version (ENB)");
+					if (ImGui::BeginCombo("##advEnbFsrVer", current.c_str())) {
 						for (const char* v : { "FSR 3", "FSR 4", "Auto" }) {
 							const std::string sv = v;
 							if (ImGui::Selectable(sv == "FSR 3" ? "FSR 3 (newest 3.x, fast)" : sv == "FSR 4" ? "FSR 4 (newest 4.x, best quality)" : "Auto", current == v)) {
@@ -586,7 +980,7 @@ namespace Menu
 						}
 						ImGui::EndCombo();
 					}
-					Hint("FSR 4 looks cleanest; FSR 3 is faster on older GPUs. Used when AMD FSR is selected.");
+					Tip("FSR 4 looks cleanest; FSR 3 is faster on older GPUs. Used when AMD FSR is selected.");
 
 					BoolRow("Native-resolution UI (ENB)", s.enbSharpUI, false,
 						"Draws HUD and menus at full display resolution on top of the upscaled world when rendering smaller.");
@@ -594,8 +988,8 @@ namespace Menu
 						"Applies negative texture LOD bias so world textures stay crisp.");
 				} else {
 					const auto current = Config::GetUpscalerVersion();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::BeginCombo("FSR version", current.c_str())) {
+					UiRow("FSR version");
+					if (ImGui::BeginCombo("##advFsrVer", current.c_str())) {
 						if (ImGui::Selectable("Auto (newest supported)", current == "Auto")) {
 							Config::SetUpscalerVersion("Auto");
 							Config::MarkDirty();
@@ -608,23 +1002,24 @@ namespace Menu
 						}
 						ImGui::EndCombo();
 					}
-					Hint("Auto picks the newest FSR version supported by your GPU/driver.");
+					Tip("Auto picks the newest FSR version supported by your GPU/driver.");
 
 					static const char* const kPresets[] = { "Default", "J", "K", "L", "M" };
 					int p = static_cast<int>(std::min<std::uint32_t>(s.dlssPreset.load(), 4));
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::Combo("DLSS preset", &p, kPresets, 5)) {
+					UiRow("DLSS preset");
+					if (ImGui::Combo("##advDlssPreset", &p, kPresets, 5)) {
 						s.dlssPreset = static_cast<std::uint32_t>(std::clamp(p, 0, 4));
 						Config::MarkDirty();
 					}
-					Hint("NVIDIA DLSS model preset (Default lets the driver pick).");
+					Tip("NVIDIA DLSS model preset (Default lets the driver pick).");
 
 					ImGui::BeginDisabled(!nv);
-					BoolRow("DLSS 5 Neural Rendering", s.neuralRendering, false, "Experimental NVIDIA-only post-upscale pass (requires nvngx_dlssnr.dll).");
+					BoolRow("DLSS 5 Neural Rendering", s.neuralRendering, false,
+						"Experimental NVIDIA-only post-upscale pass (requires nvngx_dlssnr.dll).");
 					if (s.neuralRendering.load()) {
 						float intensity = s.neuralRenderingIntensity.load();
-						ImGui::SetNextItemWidth(kControlWidth);
-						if (ImGui::SliderFloat("Neural Rendering intensity", &intensity, 0.0f, 1.0f, "%.2f")) {
+						UiRow("Neural Rendering intensity");
+						if (ImGui::SliderFloat("##advNrInt", &intensity, 0.0f, 1.0f, "%.2f")) {
 							s.neuralRenderingIntensity = std::clamp(intensity, 0.0f, 1.0f);
 							Config::MarkDirty();
 						}
@@ -633,8 +1028,8 @@ namespace Menu
 				}
 			}
 
-			if (ImGui::CollapsingHeader("Frame Generation & Latency")) {
-				SubNote("Controls input lag reduction and when frame generation stays active.");
+			if (ImGui::CollapsingHeader("Frame Generation & Pacing")) {
+				HelpText("Controls input lag reduction, VSync, and when frame generation stays active.");
 				const auto wantedFg = std::min(s.frameGenBackend.load(), 2u);
 				const char* llLabel = wantedFg == 2 ? "Low latency (NVIDIA Reflex)" :
 				                      wantedFg == 1 ? "Low latency (Intel XeLL)" :
@@ -647,10 +1042,15 @@ namespace Menu
 				if (a_st.optiScalerLoaded)
 					ImGui::TextColored(kBlue, "Low latency handled by OptiScaler.");
 				else if (wantedFg != 0 && s.frameGeneration.load() && s.reflexMode.load() == 0)
-					ImGui::TextColored(kGrey, "XeFG/DLSS-G keep low latency active while generating frames.");
+					HelpText("XeFG/DLSS-G keep low latency active while generating frames.");
 				else if (wantedFg == 0)
 					ImGui::TextColored(a_st.antiLag2 ? kGreen : kGrey,
 						a_st.antiLag2 ? "AMD Anti-Lag 2 active." : "AMD Anti-Lag 2 unavailable on this GPU/driver.");
+
+				ImGui::BeginDisabled(s.forceUnlockFramerate.load());
+				OptionCombo("VSync", s.vsyncOverride, { { "Auto (off during FG)" }, { "Force off" }, { "Force on" } }, false,
+					"Auto disables VSync during frame generation to prevent stutter and latency.");
+				ImGui::EndDisabled();
 
 				ImGui::BeginDisabled(!a_st.proxyActive);
 				BoolRow("Allow in menus", s.frameGenerationInMenus, false,
@@ -664,20 +1064,12 @@ namespace Menu
 				ImGui::EndDisabled();
 				BoolRow("Replace swap chain (required for frame generation)", s.replaceSwapChain, true,
 					"Lets ENB/ReShade render into this plugin's swap chain. Turn off to disable FG while keeping upscaling.");
-			}
-
-			if (ImGui::CollapsingHeader("VSync, Overrides & Other Limiters")) {
-				SubNote("Manages VSync and checks if another mod, ENB, or GPU driver is capping your FPS.");
-				ImGui::BeginDisabled(s.forceUnlockFramerate.load());
-				OptionCombo("VSync", s.vsyncOverride, { { "Auto (off during FG)" }, { "Force off" }, { "Force on" } }, false,
-					"Auto disables VSync during frame generation to prevent stutter and latency.");
-				ImGui::EndDisabled();
-				ImGui::TextColored(kGrey, "Active pacer: %s", a_st.capPacer.empty() ? "off" : a_st.capPacer.c_str());
-
 				BoolRow("Force override VSync & FPS cap", s.forceUnlockFramerate, false,
 					"Forces VSync off (ALLOW_TEARING), clears Skyrim's iVSyncPresentInterval, and disables plugin/XeLL caps.");
+
 				ImGui::Spacing();
-				ImGui::Text("Other active limiters:");
+				HelpText(std::format("Active pacer: {}", a_st.capPacer.empty() ? "off" : a_st.capPacer).c_str());
+				ImGui::TextUnformatted("Other active limiters:");
 				const auto ourCap = static_cast<double>(s.fpsCap.load());
 				for (const auto& l : CachedLimiters()) {
 					ImVec4 color = kGrey;
@@ -694,106 +1086,13 @@ namespace Menu
 					ImGui::BulletText("%s:", l.name.c_str());
 					ImGui::SameLine();
 					ImGui::TextColored(color, "%s", value.c_str());
-					if (!l.how.empty() && ImGui::IsItemHovered())
-						ImGui::SetTooltip("%s", l.how.c_str());
+					if (!l.how.empty())
+						Tip(l.how.c_str());
 				}
 			}
 
-			if (ImGui::CollapsingHeader("Inactive Profile & GPU Spoof")) {
-				SubNote("Pre-configure the mode you aren't using right now (ENB vs Non-ENB), or enable NVIDIA GPU spoof.");
-				BoolRow("Report GPU as NVIDIA to DLSS components", s.spoofNvidia, true,
-					"For third-party DLSS-on-AMD translation layers only. Does nothing on its own.");
-				ImGui::Spacing();
-				ImGui::TextColored(kGrey, "Pre-configure %s profile (not active right now):", a_st.enb ? "Non-ENB" : "ENB");
-				if (a_st.enb) {
-					OptionCombo("Non-ENB Upscaler", s.upscalerBackend,
-						{ { "AMD FSR", a_st.ffxLoaded, "AMD runtime DLLs not found" }, { "Intel XeSS (any GPU)" }, { "NVIDIA DLSS / DLAA", nv, "Needs NVIDIA RTX" } }, false);
-					static const char* const kQualities[] = { "Native AA (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
-					int q = static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4));
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::Combo("Non-ENB Quality", &q, kQualities, 5)) {
-						s.quality = static_cast<std::uint32_t>(std::clamp(q, 0, 4));
-						Config::MarkDirty();
-					}
-					float sharp = s.sharpness.load();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::SliderFloat("Non-ENB Sharpness", &sharp, 0.0f, 1.0f, "%.2f")) {
-						s.sharpness = std::clamp(sharp, 0.0f, 1.0f);
-						Config::MarkDirty();
-					}
-					const auto current = Config::GetUpscalerVersion();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::BeginCombo("Non-ENB FSR version", current.c_str())) {
-						if (ImGui::Selectable("Auto (newest supported)", current == "Auto")) {
-							Config::SetUpscalerVersion("Auto");
-							Config::MarkDirty();
-						}
-						for (const auto& v : a_st.versions) {
-							if (ImGui::Selectable(v.c_str(), current == v)) {
-								Config::SetUpscalerVersion(v);
-								Config::MarkDirty();
-							}
-						}
-						ImGui::EndCombo();
-					}
-					static const char* const kPresets[] = { "Default", "J", "K", "L", "M" };
-					int p = static_cast<int>(std::min<std::uint32_t>(s.dlssPreset.load(), 4));
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::Combo("Non-ENB DLSS preset", &p, kPresets, 5)) {
-						s.dlssPreset = static_cast<std::uint32_t>(std::clamp(p, 0, 4));
-						Config::MarkDirty();
-					}
-					ImGui::BeginDisabled(!nv);
-					BoolRow("Non-ENB DLSS 5 Neural Rendering", s.neuralRendering, false,
-						"Experimental NVIDIA-only post-upscale pass (requires nvngx_dlssnr.dll).");
-					if (s.neuralRendering.load()) {
-						float intensity = s.neuralRenderingIntensity.load();
-						ImGui::SetNextItemWidth(kControlWidth);
-						if (ImGui::SliderFloat("Non-ENB Neural Rendering intensity", &intensity, 0.0f, 1.0f, "%.2f")) {
-							s.neuralRenderingIntensity = std::clamp(intensity, 0.0f, 1.0f);
-							Config::MarkDirty();
-						}
-					}
-					ImGui::EndDisabled();
-				} else {
-					OptionCombo("ENB Upscaler", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false);
-					BoolRow("ENB Render smaller for more FPS", s.renderSmallerWithEnb, true);
-					ImGui::BeginDisabled(!s.renderSmallerWithEnb.load());
-					OptionCombo("ENB Render size", s.enbQuality,
-						{ { "Native (100%)", false, "Turn 'Render smaller' off" }, { "Quality (67%)" }, { "Balanced (59%)" }, { "Performance (50%)" }, { "Ultra Performance (33%)" } }, true);
-					ImGui::EndDisabled();
-					float sharp = s.enbSharpness.load();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::SliderFloat("ENB Sharpness", &sharp, 0.0f, 1.0f, "%.2f")) {
-						s.enbSharpness = std::clamp(sharp, 0.0f, 1.0f);
-						Config::MarkDirty();
-					}
-					const auto current = Config::GetEnbUpscalerVersion();
-					ImGui::SetNextItemWidth(kControlWidth);
-					if (ImGui::BeginCombo("ENB FSR version", current.c_str())) {
-						for (const char* v : { "FSR 3", "FSR 4", "Auto" }) {
-							const std::string sv = v;
-							if (ImGui::Selectable(sv == "FSR 3" ? "FSR 3 (newest 3.x, fast)" : sv == "FSR 4" ? "FSR 4 (newest 4.x, best quality)" : "Auto", current == v)) {
-								Config::SetEnbUpscalerVersion(v);
-								Config::MarkDirty();
-							}
-						}
-						for (const auto& v : a_st.versions) {
-							if (ImGui::Selectable(v.c_str(), current == v)) {
-								Config::SetEnbUpscalerVersion(v);
-								Config::MarkDirty();
-							}
-						}
-						ImGui::EndCombo();
-					}
-					BoolRow("ENB Native-resolution UI", s.enbSharpUI, false,
-						"Draws HUD and menus at full display resolution on top of the upscaled world when rendering smaller.");
-					BoolRow("ENB Texture sharpening", s.enbTextureSharpening, true,
-						"Applies negative texture LOD bias so world textures stay crisp.");
-				}
-			}
-
-			if (ImGui::CollapsingHeader("Conflicting Mods")) {
+			if (ImGui::CollapsingHeader("Compatibility")) {
+				ImGui::TextUnformatted("Conflicting mods:");
 				const auto conflicts = Diagnostics::Conflicts();
 				if (conflicts.empty())
 					ImGui::TextColored(kGreen, "None detected");
@@ -803,9 +1102,45 @@ namespace Menu
 				}
 				if (ImGui::Button("Rescan"))
 					Diagnostics::ScanConflicts();
+				ImGui::Spacing();
+				BoolRow("Report GPU as NVIDIA to DLSS components", s.spoofNvidia, true,
+					"For third-party DLSS-on-AMD translation layers only. Does nothing on its own.");
 			}
 
-			if (ImGui::CollapsingHeader("Diagnostics & Bug Reports")) {
+			if (ImGui::CollapsingHeader("Diagnostics")) {
+				if (ImGui::BeginTable("advStatus", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
+					const auto diag = Diagnostics::Current();
+					Row("Plugin version", kWhite, Config::kVersion);
+					if (!s.upscaling.load()) {
+						Row("Upscaler", kGrey, "off (game TAA)");
+					} else {
+						const auto kind = a_st.enb ? std::min(s.enbUpscalerBackend.load(), 1u) : std::min(s.upscalerBackend.load(), 2u);
+						const std::string wanted = kUpscalerNames[kind];
+						const bool match = a_st.upscalerProvider.find(kind == 0 ? "FSR" : kind == 1 ? "XeSS" : "DLSS") != std::string::npos;
+						Row("Upscaler", match ? kGreen : kYellow, match ? a_st.upscalerProvider : std::format("{} (selected: {})", a_st.upscalerProvider, wanted));
+						Row("Resolution", kWhite, std::format("{}x{} -> {}x{}", a_st.rw, a_st.rh, a_st.dw, a_st.dh));
+					}
+					if (!a_st.proxyActive) {
+						Row("Frame generator", kRed, "none");
+						Row("Frame generation", kRed, a_st.frameGenState);
+					} else {
+						Row("Frame generator", kGreen, a_st.frameGenProvider);
+						Row("Frame generation", a_st.generating ? kGreen : kYellow, a_st.frameGenState);
+						Row("Frames shown per real", kWhite, diag.generating ? std::format("{}x", diag.generatedPerReal + 1) : std::string("1x"));
+					}
+					Row("1% low FPS", kWhite, std::format("{:.1f} FPS", diag.lowFps));
+					Row("GPU time", kWhite, std::format("upscaling/AA {:.2f} ms, frame gen {:.2f} ms",
+						Interop::GpuMs(Interop::kScopeUpscale), Interop::GpuMs(Interop::kScopeFrameGen)));
+					Row("Display", kWhite, std::format("{:.0f} Hz", a_st.refresh));
+					Row("GPU", kWhite, a_st.gpu);
+					if (a_st.enb)
+						Row("ENB session", kWhite, a_st.presentUpscaling ? std::format("render smaller (LOD bias {:.2f})", a_st.textureLodBias) : std::string("native AA"));
+					if (s.neuralRendering.load())
+						Row("Neural Rendering", kWhite, a_st.neuralRendering);
+					ImGui::EndTable();
+				}
+
+				ImGui::Spacing();
 				BoolRow("Log frame statistics every second", s.diagnosticsLog, false,
 					"Writes periodic FPS and frame-time lines to FSR4Standalone.log.");
 				static std::string exported;
@@ -819,18 +1154,18 @@ namespace Menu
 
 				ImGui::Spacing();
 				if (ImGui::CollapsingHeader("Developer debugging (leave at default)")) {
-					ImGui::TextColored(kGrey, "Only for troubleshooting visual bugs with the mod author; not saved.");
+					HelpText("Only for troubleshooting visual bugs with the mod author; not saved.");
 					if (ImGui::Button("Log full-screen passes (next frame)"))
 						Upscaler::RequestPassDump();
 					ImGui::SameLine();
-					ImGui::TextDisabled("Close menu after clicking ([PassDump] in log)");
+					HelpText("Close menu after clicking ([PassDump] in log)");
 					{
 						int skip = Upscaler::GetSkipPostPass();
 						ImGui::SetNextItemWidth(180.0f);
 						if (ImGui::SliderInt("Skip post-processing pass", &skip, 0, 20))
 							Upscaler::SetSkipPostPass(skip);
 						ImGui::SameLine();
-						ImGui::TextDisabled("0 = none (last frame: %d passes)", Upscaler::PostPassCount());
+						HelpText(std::format("0 = none (last frame: {} passes)", Upscaler::PostPassCount()).c_str());
 					}
 					{
 						bool ignore = Upscaler::GetIgnoreReactive();
@@ -1008,17 +1343,7 @@ namespace Menu
 				OptiScalerIni::Load();
 			}
 
-			// ---- Dark compact OptiScaler panel ------------------------------------------------
-			ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{ 0.06f, 0.06f, 0.08f, 0.94f });
-			ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{ 0.24f, 0.27f, 0.34f, 0.85f });
-			ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{ 0.13f, 0.14f, 0.18f, 1.00f });
-			ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{ 0.20f, 0.22f, 0.28f, 1.00f });
-			ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{ 0.26f, 0.29f, 0.36f, 1.00f });
-			ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4{ 0.09f, 0.10f, 0.13f, 0.98f });
-			ImGui::PushStyleColor(ImGuiCol_Header, ImVec4{ 0.16f, 0.18f, 0.24f, 0.90f });
-			ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4{ 0.22f, 0.25f, 0.33f, 1.00f });
-			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{ 0.17f, 0.20f, 0.26f, 1.00f });
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{ 0.25f, 0.29f, 0.38f, 1.00f });
+			// ---- Compact OptiScaler table & spacing styling (outer dark canvas is in RenderSettings)
 			ImGui::PushStyleColor(ImGuiCol_TableRowBg, ImVec4{ 0.08f, 0.08f, 0.11f, 0.55f });
 			ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, ImVec4{ 0.11f, 0.11f, 0.15f, 0.55f });
 
@@ -1027,7 +1352,7 @@ namespace Menu
 			ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2{ 5.0f, 2.0f });
 			ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
 
-			if (ImGui::BeginChild("##optiPanel", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+			{
 				// ---- Compact top toolbar (OptiScaler-style header bar) ------------------------
 				BoolRow("Enable OptiScaler##optitab", s.optiScaler, true,
 					"Loads Data\\OptiScaler\\OptiScaler.asi and hands off D3D12 upscaling / FSR FG + HUD-less to OptiScaler.");
@@ -1265,12 +1590,11 @@ namespace Menu
 					}
 				}
 			}
-			ImGui::EndChild();
 			ImGui::PopStyleVar(4);
-			ImGui::PopStyleColor(12);
+			ImGui::PopStyleColor(2);
 		}
 
-		// ---- Tab 3: Guide (plain-English explanation of every option) -------------------------
+		// ---- Sidebar Page: Guide (plain-English explanation of every option) ------------------
 		void GuideEntry(const char* a_name, const char* a_desc, bool a_restart = false)
 		{
 			ImGui::TextColored(kBlue, "%s", a_name);
@@ -1282,86 +1606,73 @@ namespace Menu
 			ImGui::Spacing();
 		}
 
-		void RenderGuideTab()
+		void __stdcall RenderGuide()
 		{
-			ImGui::TextWrapped("Plain-English guide to every option in Slop Upscaling and Framegen. "
-			                   "Options marked [restart] apply the next time you launch Skyrim; everything else applies immediately.");
-			ImGui::Spacing();
-
-			if (ImGui::CollapsingHeader("Quick Start (Recommended Settings)", ImGuiTreeNodeFlags_DefaultOpen)) {
-				ImGui::BulletText("Non-ENB: Pick AMD FSR (or DLSS on NVIDIA RTX, XeSS on any GPU), Quality (67%%) or Native AA (100%%), Sharpness 0.50-0.65.");
-				ImGui::BulletText("ENB: Leave 'Render smaller' off for crisp Native AA, or turn it on at Quality (67%%) for a big FPS boost.");
-				ImGui::BulletText("Frame Generation: AMD FSR FG works on every GPU (2x). RTX 40/50 users can pick DLSS-G.");
-				ImGui::BulletText("VRR / FreeSync / G-Sync monitors: Click the '<refresh - 3> (VRR)' button next to FPS cap for tear-free smoothness.");
+			ScopedSlopDarkTheme theme;
+			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+				ImGui::TextWrapped("Plain-English guide to every option in Slop Upscaling and Framegen. "
+				                   "Options marked [restart] apply the next time you launch Skyrim; everything else saves automatically.");
 				ImGui::Spacing();
-			}
 
-			if (ImGui::CollapsingHeader("General: Upscaling & Anti-Aliasing")) {
-				GuideEntry("Enable upscaling / anti-aliasing",
-					"Replaces Skyrim's built-in TAA with a modern temporal upscaler. Turn off to return to the game's default TAA.");
-				GuideEntry("Upscaler (AMD FSR / Intel XeSS / NVIDIA DLSS)",
-					"Chooses which upscaling engine runs. AMD FSR and Intel XeSS work on any modern GPU and switch live. "
-					"NVIDIA DLSS / DLAA requires an RTX GPU (Non-ENB only) and needs a restart the first time it is enabled.");
-				GuideEntry("Quality (Non-ENB)",
-					"Controls internal render resolution: Native AA (100%) = sharpest with no upscaling; Quality (67%) and Balanced (59%) = best FPS/quality balance; "
-					"Performance (50%) and Ultra Performance (33%) = maximum FPS.");
-				GuideEntry("ENB: Render smaller for more FPS & Render size",
-					"Renders both Skyrim and ENB at the chosen smaller percentage, then upscales to full display size for much higher FPS. "
-					"Leave off for native 100% resolution anti-aliasing.", true);
-				GuideEntry("Sharpness",
-					"Contrast-adaptive sharpening (RCAS) applied after upscaling (0.00 = off, 0.50-0.65 = natural crispness, 1.00 = strong). "
-					"Works for both AMD FSR and Intel XeSS. Ignored by NVIDIA DLSS.");
-			}
+				if (ImGui::CollapsingHeader("Quick Start (Recommended Settings)", ImGuiTreeNodeFlags_DefaultOpen)) {
+					ImGui::BulletText("General: Pick a Quick Preset (Auto, Max Quality, Balanced, Max FPS) or tune the 5 rows below.");
+					ImGui::BulletText("Non-ENB: Pick AMD FSR (or DLSS on NVIDIA RTX, XeSS on any GPU), Quality (67%%) or Native AA (100%%), Sharpness 0.50-0.65.");
+					ImGui::BulletText("ENB: Leave Quality on Native (100%%) for crisp anti-aliasing, or pick Quality (67%%) for a big FPS boost.");
+					ImGui::BulletText("Frame Generation: AMD FSR FG works on every GPU (2x). RTX 40/50 users can pick DLSS-G.");
+					ImGui::BulletText("VRR / FreeSync / G-Sync monitors: Set FPS limit to 'Match display' for tear-free smoothness.");
+					ImGui::Spacing();
+				}
 
-			if (ImGui::CollapsingHeader("General: Frame Generation & FPS Limit")) {
-				GuideEntry("Enable frame generation",
-					"Inserts generated frames between real rendered frames for smoother motion. Requires borderless/windowed mode.");
-				GuideEntry("Frame generator (FSR FG / XeFG / DLSS-G)",
-					"AMD FSR FG works on any GPU (2x) and is recommended on AMD. Intel XeFG is best on Intel Arc. "
-					"NVIDIA DLSS-G is for RTX 40/50 GPUs and needs a restart the first time it is enabled.");
-				GuideEntry("Multiplier (2x / 3x / 4x)",
-					"Total frames displayed per real frame (2x = 1 generated frame, 3x = 2, 4x = 3). FSR FG is always 2x; XeFG and DLSS-G can go higher if supported.");
-				GuideEntry("FPS cap (0 = off)",
-					"Caps displayed frames right before presentation. With 2x FG, a 140 cap = 70 real FPS + 70 generated frames. "
-					"Click '<refresh - 3> (VRR)' on FreeSync/G-Sync monitors. Lower driver caps (AMD Chill/FRTC, RTSS) take priority.");
-			}
+				if (ImGui::CollapsingHeader("General: Upscaling & Anti-Aliasing")) {
+					GuideEntry("Upscaler (Off / AMD FSR / Intel XeSS / NVIDIA DLSS)",
+						"Replaces Skyrim's built-in TAA with a modern temporal upscaler. Pick Off to return to the game's default TAA. "
+						"AMD FSR and Intel XeSS switch live; NVIDIA DLSS / DLAA (Non-ENB only) needs a restart the first time it is enabled.");
+					GuideEntry("Quality (Native AA / Quality / Balanced / Performance / Ultra Performance)",
+						"Controls internal render resolution: Native (100%) = sharpest with no upscaling; Quality (67%) and Balanced (59%) = best FPS/quality balance; "
+						"Performance (50%) and Ultra Performance (33%) = maximum FPS. In ENB mode, toggling between Native (100%) and scaled sizes requires a restart.", true);
+					GuideEntry("Sharpness",
+						"Contrast-adaptive sharpening (RCAS) applied after upscaling (0.00 = off, 0.50-0.65 = natural crispness, 1.00 = strong). "
+						"Works for both AMD FSR and Intel XeSS. Ignored by NVIDIA DLSS.");
+				}
 
-			if (ImGui::CollapsingHeader("Overlay Metrics & Hotkeys")) {
-				GuideEntry("Real FPS vs Shown FPS",
-					"Real FPS is how many frames Skyrim actually renders per second. Shown FPS includes generated frames (e.g. 68 real -> 136 shown at 2x).");
-				GuideEntry("Frame time (ms) & 1% low FPS",
-					"Frame time is milliseconds per real frame (16.7 ms = 60 FPS). 1% low tracks your worst stutter moments; closer to Real FPS means smoother gameplay.");
-				GuideEntry("Frame-time graph",
-					"Scrolling history of frame times. Green bars = on target, yellow = elevated, red = stutter/drop; faint line marks the target frame time.");
-				GuideEntry("GPU time (AA / FG)",
-					"Milliseconds your GPU spends specifically on upscaling/AA and frame generation each frame.");
-				GuideEntry("Hotkeys",
-					"Click 'Rebind' then press 1 or 2 keys (e.g. LShift + F9) to toggle frame generation, upscaling, or the overlay without opening the menu.");
-			}
+				if (ImGui::CollapsingHeader("General: Frame Generation & FPS Limit")) {
+					GuideEntry("Frame generation (Off / FSR FG / XeFG / DLSS-G)",
+						"Inserts generated frames between real rendered frames for smoother motion. Requires borderless/windowed mode. "
+						"AMD FSR FG works on any GPU (2x); Intel XeFG is best on Intel Arc; NVIDIA DLSS-G is for RTX 40/50 GPUs and needs a restart the first time.");
+					GuideEntry("Multiplier (2x / 3x / 4x)",
+						"Total frames displayed per real frame (2x = 1 generated frame, 3x = 2, 4x = 3). FSR FG is always 2x; XeFG and DLSS-G can go higher if supported.");
+					GuideEntry("FPS limit (Off / Match display / Custom)",
+						"Caps displayed frames right before presentation. With 2x FG, a 140 cap = 70 real FPS + 70 generated frames. "
+						"'Match display' sets refresh - 3 for FreeSync/G-Sync monitors. Lower driver caps (AMD Chill/FRTC, RTSS) take priority.");
+				}
 
-			if (ImGui::CollapsingHeader("General: Advanced Settings")) {
-				GuideEntry("FSR version / DLSS preset",
-					"Default ('Auto' / 'Default') is best for most users. Pick FSR 4 for maximum quality or FSR 3 for lighter GPU cost on older cards.");
-				GuideEntry("DLSS 5 Neural Rendering & Intensity",
-					"Experimental NVIDIA-only post-upscale pass (requires nvngx_dlssnr.dll). Leave off unless testing it.");
-				GuideEntry("ENB: Native-resolution UI & Texture sharpening",
-					"Both default to On. Native-resolution UI keeps HUD/text razor sharp when rendering smaller; Texture sharpening [restart] keeps world textures crisp.");
-				GuideEntry("Low latency (Anti-Lag 2 / XeLL / Reflex)",
-					"Defaults to On. Reduces input lag, especially with frame generation. 'On + boost' is NVIDIA Reflex only.");
-				GuideEntry("Allow in menus / loading screens / below 120 Hz",
-					"Fine-tunes when FG stays active. 'Allow below 120 Hz' is off by default because low base refresh rates add noticeable input lag.");
-				GuideEntry("VRR pacing & VSync",
-					"VSync 'Auto' turns VSync off during FG (recommended). VRR pacing automatically caps shown FPS to refresh - 3 when VSync is off.");
-				GuideEntry("Replace swap chain",
-					"Required for frame generation (compatible with ENB/ReShade). Turn off only if troubleshooting a third-party overlay conflict.", true);
-				GuideEntry("Force override VSync & FPS cap / Other active limiters",
-					"Emergency unlock if Skyrim/ENB/driver caps are fighting your settings. 'Other active limiters' warns you if another mod/INI is capping FPS.");
-				GuideEntry("Report GPU as NVIDIA",
-					"Experimental spoof for third-party DLSS-on-AMD translation layers only. Leave off unless you use one.", true);
-				GuideEntry("Conflicting mods, Diagnostics & Developer debugging",
-					"Conflicting mods lists incompatible upscaler/FG plugins. Use 'Export diagnostics' for bug reports. "
-					"Developer debugging tools (Pass dump, Skip post-processing pass, FSR without reactive mask) are strictly for bug hunting—leave at default.");
+				if (ImGui::CollapsingHeader("Overlay & Hotkeys")) {
+					GuideEntry("Overlay presets (Off / Minimal / Standard / Full / Custom)",
+						"Minimal shows Real/Shown FPS and 1% low. Standard adds the frame-time graph, upscaler, and FG state. Full shows all 14 metrics. "
+						"Pick Custom to toggle individual metrics.");
+					GuideEntry("Real FPS vs Shown FPS",
+						"Real FPS is how many frames Skyrim actually renders per second. Shown FPS includes generated frames (e.g. 68 real -> 136 shown at 2x).");
+					GuideEntry("Frame time (ms) & 1% low FPS",
+						"Frame time is milliseconds per real frame (16.7 ms = 60 FPS). 1% low tracks your worst stutter moments; closer to Real FPS means smoother gameplay.");
+					GuideEntry("Hotkeys",
+						"Click 'Rebind' then press 1 or 2 keys (e.g. LShift + F9) to toggle frame generation, upscaling, or the overlay without opening the menu.");
+				}
+
+				if (ImGui::CollapsingHeader("Advanced Settings")) {
+					GuideEntry("Upscaler (FSR version / DLSS preset / ENB extras)",
+						"Default ('Auto' / 'Default') is best for most users. Pick FSR 4 for maximum quality or FSR 3 for lighter GPU cost on older cards. "
+						"In ENB mode, Native-resolution UI keeps HUD sharp when scaled, and Texture sharpening [restart] keeps world textures crisp.");
+					GuideEntry("Frame Generation & Pacing (Low latency, VSync, Limiters)",
+						"Low latency defaults to On. VSync 'Auto' turns VSync off during FG. VRR pacing caps shown FPS to refresh - 3 when VSync is off. "
+						"'Replace swap chain' [restart] is required for FG. 'Other active limiters' warns if another mod/INI/driver is capping FPS.");
+					GuideEntry("Compatibility (Conflicting mods & GPU spoof)",
+						"Lists incompatible upscaler/FG plugins. 'Report GPU as NVIDIA' [restart] is an experimental spoof for DLSS-on-AMD translation layers only.");
+					GuideEntry("Diagnostics & Developer debugging",
+						"Detailed Status shows live pipeline info. Use 'Export diagnostics' for bug reports. "
+						"Developer debugging tools are strictly for bug hunting - leave at default.");
+				}
 			}
+			ImGui::EndChild();
 		}
 
 		// ---- SKSE Menu Framework HUD Overlay Widget -------------------------------------------
@@ -1580,61 +1891,75 @@ namespace Menu
 		void __stdcall RenderLog()
 		{
 			Touch();
-			ImGui::SeparatorText("Recent log (newest last)");
-			for (const auto& line : Diagnostics::RecentLog(200)) {
-				const bool bad = line.find("[error]") != std::string::npos || line.find("[critical]") != std::string::npos;
-				const bool warn = line.find("[warning]") != std::string::npos;
-				if (bad)
-					ImGui::TextColored(kRed, "%s", line.c_str());
-				else if (warn)
-					ImGui::TextColored(kYellow, "%s", line.c_str());
-				else
-					ImGui::Text("%s", line.c_str());
+			ScopedSlopDarkTheme theme;
+			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+				ImGui::SeparatorText("Recent log (newest last)");
+				for (const auto& line : Diagnostics::RecentLog(200)) {
+					const bool bad = line.find("[error]") != std::string::npos || line.find("[critical]") != std::string::npos;
+					const bool warn = line.find("[warning]") != std::string::npos;
+					if (bad)
+						ImGui::TextColored(kRed, "%s", line.c_str());
+					else if (warn)
+						ImGui::TextColored(kYellow, "%s", line.c_str());
+					else
+						ImGui::Text("%s", line.c_str());
+				}
 			}
+			ImGui::EndChild();
 		}
 
 		void __stdcall RenderSettings()
 		{
 			Touch();
 			const auto st = CopyStatus();
+			ScopedSlopDarkTheme theme;
 
-			RenderHeader(st);
-			ImGui::Spacing();
+			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+				RenderHeader(st);
+				ImGui::Spacing();
 
-			if (ImGui::BeginTabBar("mainTabs")) {
-				if (ImGui::BeginTabItem("General")) {
-					ImGui::Spacing();
-					RenderGeneralTab(st);
-					ImGui::EndTabItem();
+				if (ImGui::BeginTabBar("mainTabs")) {
+					if (ImGui::BeginTabItem("General", nullptr, TabFlagsFor(TabId::kGeneral))) {
+						ImGui::Spacing();
+						RenderGeneralTab(st);
+						ImGui::EndTabItem();
+					}
+					if (ImGui::BeginTabItem("Overlay & Hotkeys", nullptr, TabFlagsFor(TabId::kOverlay))) {
+						ImGui::Spacing();
+						RenderOverlayHotkeysTab();
+						ImGui::EndTabItem();
+					}
+					if (ImGui::BeginTabItem("OptiScaler", nullptr, TabFlagsFor(TabId::kOptiScaler))) {
+						ImGui::Spacing();
+						RenderOptiScalerTab(st);
+						ImGui::EndTabItem();
+					}
+					if (ImGui::BeginTabItem("Advanced", nullptr, TabFlagsFor(TabId::kAdvanced))) {
+						ImGui::Spacing();
+						RenderAdvancedTab(st);
+						ImGui::EndTabItem();
+					}
+					ImGui::EndTabBar();
 				}
-				if (ImGui::BeginTabItem("Overlay & Hotkeys")) {
-					ImGui::Spacing();
-					RenderOverlayHotkeysTab();
-					ImGui::EndTabItem();
-				}
-				if (ImGui::BeginTabItem("OptiScaler")) {
-					ImGui::Spacing();
-					RenderOptiScalerTab(st);
-					ImGui::EndTabItem();
-				}
-				if (ImGui::BeginTabItem("Guide")) {
-					ImGui::Spacing();
-					RenderGuideTab();
-					ImGui::EndTabItem();
-				}
-				ImGui::EndTabBar();
 			}
+			ImGui::EndChild();
 		}
 
-		// Saves pending edits once the menu has not been drawn for a moment (closed or switched away).
+		// Debounced auto-save (~500 ms after last edit while open, and on close/switch away).
 		void SaveOnCloseLoop()
 		{
 			for (;;) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(250));
-				const auto last = lastRenderMs.load();
-				if (last && Config::dirty.load() && GetTickCount64() - last > 500) {
+				if (!Config::dirty.load())
+					continue;
+				const auto now = GetTickCount64();
+				const auto lastEdit = Config::lastEditMs.load();
+				const auto lastDraw = lastRenderMs.load();
+				const bool editSettled = (lastEdit != 0 && now - lastEdit >= 500);
+				const bool menuClosed = (lastDraw != 0 && now - lastDraw >= 500);
+				if (editSettled || menuClosed) {
 					Config::Save();
-					logger::info("Menu: settings saved on close");
+					logger::info("Menu: settings auto-saved");
 				}
 			}
 		}
@@ -1653,6 +1978,7 @@ namespace Menu
 		}
 		SKSEMenuFramework::SetSection("Slop Upscaling and Framegen");
 		SKSEMenuFramework::AddSectionItem("Settings", RenderSettings);
+		SKSEMenuFramework::AddSectionItem("Guide", RenderGuide);
 		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
 		hudElement = SKSEMenuFramework::AddHudElement(RenderOverlayHud);
 		smfHudActive = (hudElement != nullptr && hudElement->IsRegistered());

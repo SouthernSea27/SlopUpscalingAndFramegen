@@ -333,6 +333,12 @@ namespace Config
 
 	const StartupValues& Startup() { return startupValues; }
 
+	void MarkDirty()
+	{
+		dirty = true;
+		lastEditMs = GetTickCount64();
+	}
+
 	void Save()
 	{
 		static std::mutex saveMutex;
@@ -472,13 +478,18 @@ namespace Config
 		// instead of spilling a new .tmp / INI into Overwrite.
 		std::ofstream out(iniPath, std::ios::trunc | std::ios::binary);
 		if (!out.is_open()) {
+			saveFailed = true;
 			logger::warn("Config: could not write {}", kIniPath);
 			return;
 		}
 		out << content;
 		out.flush();
-		if (!out.good())
+		if (!out.good()) {
+			saveFailed = true;
 			logger::warn("Config: write failed for {}", kIniPath);
+			return;
+		}
+		saveFailed = false;
 	}
 
 	std::string KeyName(std::uint32_t a_code)
