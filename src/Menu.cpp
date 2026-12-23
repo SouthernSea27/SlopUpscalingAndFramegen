@@ -837,7 +837,7 @@ namespace Menu
 		}
 
 		// ---- Tab: OptiScaler (OptiScaler-style 2-column layout + full INI editor) -------------
-		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_maxWidth = 122.0f,
+		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_maxWidth = 136.0f,
 			const char* a_displayLabel = nullptr, const char* a_plainHint = nullptr)
 		{
 			auto& entries = OptiScalerIni::Entries();
@@ -848,9 +848,12 @@ namespace Menu
 			const char* visibleLabel = (a_displayLabel && a_displayLabel[0] != '\0') ? a_displayLabel : e.key.c_str();
 			const std::string id = std::format("{}##opti_{}_{}", visibleLabel, a_idx, a_idSuffix);
 			std::string tooltip;
-			if (a_plainHint && a_plainHint[0] != '\0') {
+			if (a_plainHint && a_plainHint[0] != '\0')
 				tooltip = a_plainHint;
-				tooltip += std::format("\nINI: [{}] {}", e.section, e.key);
+			if (a_displayLabel && a_displayLabel[0] != '\0') {
+				if (!tooltip.empty())
+					tooltip += '\n';
+				tooltip += std::format("INI: [{}] {}", e.section, e.key);
 			}
 			if (!e.comment.empty()) {
 				if (!tooltip.empty())
@@ -861,7 +864,7 @@ namespace Menu
 
 			ImVec2 avail{};
 			ImGui::GetContentRegionAvail(&avail);
-			const float itemW = std::clamp(avail.x * 0.36f, 88.0f, a_maxWidth);
+			const float itemW = std::clamp(avail.x * 0.38f, 96.0f, a_maxWidth);
 
 			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
 				const bool capturing = (a_capturingIdx == static_cast<int>(a_idx));
@@ -1133,7 +1136,7 @@ namespace Menu
 					auto drawKey = [&](const char* a_sec, const char* a_key, const char* a_label, const char* a_hint) {
 						if (auto* e = OptiScalerIni::Find(a_sec, a_key)) {
 							const auto idx = static_cast<std::size_t>(e - entries.data());
-							RenderOptiScalerEntry(idx, "q", capturingIdx, 122.0f, a_label, a_hint);
+							RenderOptiScalerEntry(idx, "q", capturingIdx, 136.0f, a_label, a_hint);
 						}
 					};
 
@@ -1141,52 +1144,52 @@ namespace Menu
 						ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) {
 						ImGui::TableNextRow();
 
-						// Left column: Upscalers, Sharpness / CAS, Output Scaling
+						// Left column: Upscalers, Sharpness / RCAS, Output Scaling
 						ImGui::TableSetColumnIndex(0);
 						ImGui::SeparatorText("Upscalers & FSR");
-						drawKey("Upscalers", "Dx12Upscaler", "Output Upscaler", "Which upscaler OptiScaler outputs (fsr31 = FSR 3/4, xess = XeSS, dlss = DLSS).");
-						drawKey("FSR", "Fsr4Update", "FSR 4 Upgrade", "Automatically upgrades FSR 3.1 to FSR 4 on supported AMD GPUs.");
-						drawKey("FSR", "Fsr4ForceEnableInt8", "Force FSR 4 INT8", "Forces INT8 FSR 4 path (for GPUs without FP8 support).");
-						drawKey("FSR", "UpscalerIndex", "FSR Model Index", "Selects which FSR model preset OptiScaler uses (0 = default).");
-						drawKey("FSR", "Fsr4Preset", "FSR 4 Quality Preset", "Overrides the FSR 4 internal quality/sharpness model.");
-						drawKey("FSR", "FsrAgilitySDKUpgrade", "Agility SDK Upgrade", "Keep false in Skyrim; enabling can cause crashes.");
+						drawKey("Upscalers", "Dx12Upscaler", "Output Upscaler", "DX12 upscaler backend (fsr31 also handles FSR 4; auto = xess).");
+						drawKey("FSR", "Fsr4Update", "FSR 4 Upgrade", "Updates FSR 3.X to FSR 4 (auto = true on RDNA2/3/4).");
+						drawKey("FSR", "Fsr4ForceEnableInt8", "Force FSR 4 INT8", "Forces INT8 model (0 = off, 1 = INT8, 2 = INT8 RDNA2, 3 = INT8 Lite).");
+						drawKey("FSR", "UpscalerIndex", "FSR Backend Version", "0 = FSR 4.0.2, 1 = FSR 3.1.5, 2 = FSR 2.3.4 (auto depends on GPU).");
+						drawKey("FSR", "Fsr4Preset", "FSR 4 Quality Preset", "Internal FSR 4 preset (0 = Native AA .. 5 = Ultra Perf; auto = game default).");
+						drawKey("FSR", "FsrAgilitySDKUpgrade", "Agility SDK Upgrade", "Keep false in Skyrim; true makes D3D12 init fail (0x887E0003).");
 
-						ImGui::SeparatorText("Sharpness & RCAS / CAS");
-						drawKey("Sharpness", "OverrideSharpness", "Override Sharpness", "Lets OptiScaler replace the game's sharpness value with the setting below.");
-						drawKey("Sharpness", "Sharpness", "Sharpness Amount", "Strength of OptiScaler's sharpening pass (0.0 - 1.0).");
-						drawKey("CAS", "Enabled", "Enable CAS", "Enables Contrast Adaptive Sharpening after upscaling.");
-						drawKey("CAS", "MotionSharpnessEnabled", "Motion Sharpness", "Reduces sharpening during fast camera movement to avoid shimmer.");
-						drawKey("CAS", "UseDepthAwareSharpen", "Depth-Aware Sharpen", "Avoids oversharpening distant background objects.");
+						ImGui::SeparatorText("Sharpness & RCAS");
+						drawKey("Sharpness", "OverrideSharpness", "Override Sharpness", "Overrides the game's sharpness parameter with the fixed value below.");
+						drawKey("Sharpness", "Sharpness", "Sharpness Amount", "Sharpening strength (0.0 - 1.0, or up to 1.3 with RCAS; auto = 0.3).");
+						drawKey("CAS", "Enabled", "Enable RCAS", "Enables RCAS sharpening.");
+						drawKey("CAS", "MotionSharpnessEnabled", "Motion Sharpness", "Adds or removes sharpening by motion length (see MotionSharpness; auto = +0.4 adds).");
+						drawKey("CAS", "UseDepthAwareSharpen", "Depth-Aware Sharpen", "Reduces sharpening across object boundaries; applies more to distant objects (max 1.0).");
 
 						ImGui::SeparatorText("Output Scaling");
-						drawKey("OutputScaling", "Enabled", "Enable Output Scaling", "Scales the upscaled image to a custom multiplier before final output.");
-						drawKey("OutputScaling", "Multiplier", "Scale Multiplier", "Output resolution multiplier (e.g. 1.5 = supersampling, <1.0 = downscale).");
-						drawKey("OutputScaling", "Downscaler", "Downscaler Filter", "Filter used when Output Scaling downscales the image.");
+						drawKey("OutputScaling", "Enabled", "Enable Output Scaling", "Enables Output Scaling for DX12 (and DX11-on-DX12) backends.");
+						drawKey("OutputScaling", "Multiplier", "Scale Multiplier", "Output scaling ratio (0.5 - 3.0; auto = 1.5).");
+						drawKey("OutputScaling", "Downscaler", "Downscaler Filter", "0 = FSR1, 1 = Bicubic, 2 = Catmull-Rom, 3 = Lanczos2, 4 = Lanczos3, 5 = Kaiser2, 6 = Kaiser3, 7 = MAGIC.");
 
 						// Right column: Frame Generation, Overlay & Hotkeys, Logging
 						ImGui::TableSetColumnIndex(1);
 						ImGui::SeparatorText("Frame Generation");
-						drawKey("FrameGen", "Enabled", "Enable OptiScaler FG", "Master switch for OptiScaler's frame generation.");
-						drawKey("FrameGen", "FGInput", "FG Input Source", "fsrfg = Slop feeds FSR FG + HUD-less to OptiScaler (recommended for Skyrim).");
-						drawKey("FrameGen", "FGOutput", "FG Output Engine", "Which frame generator OptiScaler outputs (fsrfg = AMD FSR FG, nukems = DLSSG-to-FSR).");
-						drawKey("FrameGen", "FTInput", "Frame Time Input", "Source used for frame pacing timing (auto recommended).");
-						drawKey("FSRFG", "AllowAsync", "Async Compute FG", "Keep false in Skyrim to prevent crashes and stutter.");
-						drawKey("FSRFG", "FramePacingTuning", "Frame Pacing Tuning", "Keep false in Skyrim; Slop/FSR handles pacing.");
-						drawKey("FSRFG", "DisableFlipMetering", "Disable Flip Metering", "Disables DX12 flip metering if frame pacing feels uneven.");
-						drawKey("OptiFG", "HUDFix", "OptiFG HUD Fix", "Helps prevent UI/HUD ghosting when using OptiFG.");
+						drawKey("FrameGen", "Enabled", "Enable OptiScaler FG", "Enables OptiScaler frame generation (auto = false).");
+						drawKey("FrameGen", "FGInput", "FG Input Source", "fsrfg = Slop feeds FSR FG + HUD-less; upscaler = requires HUDFix.");
+						drawKey("FrameGen", "FGOutput", "FG Output Engine", "fsrfg = AMD FSR FG, xefg = Intel XeFG, nukems = DLSSG-to-FSR3.");
+						drawKey("FrameGen", "FTInput", "Frame Time Input", "Frametime source for pacing (0 = FG input, 1 = Present interval, 2 = Zero/XeFG).");
+						drawKey("FSRFG", "AllowAsync", "Async Compute FG", "Keep false in Skyrim; enables async FSR 3.1 frame generation.");
+						drawKey("FSRFG", "FramePacingTuning", "Frame Pacing Tuning", "Keep false in Skyrim; enables custom frame pace tuning.");
+						drawKey("FSRFG", "DisableFlipMetering", "Disable Flip Metering", "Disables AMD hardware flip metering requested by the FSR FG swapchain.");
+						drawKey("OptiFG", "HUDFix", "OptiFG HUD Fix", "Enables HUDFix HUD-less tracking (might cause crashes, especially with Async).");
 
 						ImGui::SeparatorText("Overlay, Hotkeys & Input");
-						drawKey("Menu", "OverlayMenu", "Show OptiScaler Overlay", "Enables OptiScaler's own in-game overlay menu.");
-						drawKey("Menu", "ShortcutKey", "Overlay Hotkey", "Key to open/close OptiScaler's overlay (default: Insert).");
-						drawKey("Hotfix", "ManualInputPolling", "Manual Input Polling", "Keep true in Skyrim so Insert/hotkeys work reliably.");
-						drawKey("Menu", "ShowFps", "OptiScaler FPS Counter", "Shows OptiScaler's built-in FPS overlay.");
-						drawKey("Menu", "FpsOverlayPos", "FPS Counter Position", "Screen corner for OptiScaler's FPS counter.");
-						drawKey("Menu", "FpsOverlayType", "FPS Counter Detail", "How much info OptiScaler's FPS counter displays.");
-						drawKey("Menu", "FGShortcutKey", "FG Toggle Hotkey", "Single key to toggle OptiScaler frame generation on/off.");
+						drawKey("Menu", "OverlayMenu", "Show OptiScaler Overlay", "Enables OptiScaler's ImGui overlay menu (off disables all OptiScaler FG features).");
+						drawKey("Menu", "ShortcutKey", "Overlay Hotkey", "Single key to open/close OptiScaler's overlay (auto = Insert).");
+						drawKey("Hotfix", "ManualInputPolling", "Manual Input Polling", "Keep true in Skyrim; polls input directly instead of hooking WndProc.");
+						drawKey("Menu", "ShowFps", "OptiScaler FPS Counter", "Enables OptiScaler's built-in FPS overlay.");
+						drawKey("Menu", "FpsOverlayPos", "FPS Counter Position", "0 = Top Left, 1 = Top Right, 2 = Bottom Left, 3 = Bottom Right.");
+						drawKey("Menu", "FpsOverlayType", "FPS Counter Detail", "0 = Just FPS .. 6 = Reflex timings.");
+						drawKey("Menu", "FGShortcutKey", "FG Toggle Hotkey", "Single key to toggle OptiScaler FG on/off (auto = End).");
 
 						ImGui::SeparatorText("Logging");
-						drawKey("Log", "LogToFile", "Write OptiScaler.log", "Saves OptiScaler's diagnostic log to disk.");
-						drawKey("Log", "LogLevel", "Log Detail Level", "2 = Info (recommended), 0 = Trace (very verbose).");
+						drawKey("Log", "LogToFile", "Write OptiScaler.log", "Saves OptiScaler's log file to disk.");
+						drawKey("Log", "LogLevel", "Log Detail Level", "0 = Trace, 1 = Debug, 2 = Info, 3 = Warning, 4 = Error (auto = 0).");
 
 						ImGui::EndTable();
 					}
@@ -1229,7 +1232,7 @@ namespace Menu
 										if ((i % 2) == 0)
 											ImGui::TableNextRow();
 										ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
-										RenderOptiScalerEntry(matched[i], "all", capturingIdx, 122.0f);
+										RenderOptiScalerEntry(matched[i], "all", capturingIdx, 136.0f);
 									}
 									ImGui::EndTable();
 								}
