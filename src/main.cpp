@@ -392,7 +392,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 2, 0, 84, 0 },
+	.Version = REL::Version{ 2, 0, 85, 0 },
 	.Name = "Slop Upscaling and Framegen"sv,
 	.Author = "Tester"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,

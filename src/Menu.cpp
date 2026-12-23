@@ -227,10 +227,11 @@ namespace Menu
 		};
 
 		void OptionCombo(const char* a_label, std::atomic<std::uint32_t>& a_value, const std::vector<Option>& a_options,
-			bool a_restart = false, const char* a_hint = nullptr)
+			bool a_restart = false, const char* a_hint = nullptr, bool a_setWidth = true)
 		{
 			const auto current = std::min<std::uint32_t>(a_value.load(), static_cast<std::uint32_t>(a_options.size() - 1));
-			ImGui::SetNextItemWidth(kControlWidth);
+			if (a_setWidth)
+				ImGui::SetNextItemWidth(kControlWidth);
 			if (ImGui::BeginCombo(a_label, a_options[current].label)) {
 				for (std::uint32_t i = 0; i < a_options.size(); ++i) {
 					const auto& o = a_options[i];
@@ -298,17 +299,19 @@ namespace Menu
 				pending.push_back("DLSS-G frame generator (NVIDIA Streamline loads at startup)");
 			if (s.replaceSwapChain.load() != start.replaceSwapChain)
 				pending.push_back(std::format("Replace swap chain: {}", s.replaceSwapChain.load() ? "on" : "off"));
-			if (s.renderSmallerWithEnb.load() != start.renderSmallerWithEnb)
-				pending.push_back(std::format("ENB Quality: {}", s.renderSmallerWithEnb.load() ? "scaled" : "Native (100%)"));
-			else if (s.renderSmallerWithEnb.load() && s.enbQuality.load() != start.enbQuality)
-				pending.push_back("ENB Quality");
-			if (s.enbTextureSharpening.load() != start.enbTextureSharpening)
-				pending.push_back(std::format("Texture sharpening: {}", s.enbTextureSharpening.load() ? "on" : "off"));
+			if (a_st.enb) {
+				if (s.renderSmallerWithEnb.load() != start.renderSmallerWithEnb)
+					pending.push_back(std::format("ENB Quality: {}", s.renderSmallerWithEnb.load() ? "scaled" : "Native (100%)"));
+				else if (s.renderSmallerWithEnb.load() && s.enbQuality.load() != start.enbQuality)
+					pending.push_back("ENB Quality");
+				if (s.enbTextureSharpening.load() != start.enbTextureSharpening)
+					pending.push_back(std::format("Texture sharpening: {}", s.enbTextureSharpening.load() ? "on" : "off"));
+			}
 			if (s.spoofNvidia.load() != start.spoofNvidia)
 				pending.push_back(std::format("GPU spoof: {}", s.spoofNvidia.load() ? "on" : "off"));
 			if (s.optiScaler.load() != start.optiScaler)
 				pending.push_back(std::format("OptiScaler passthrough: {}", s.optiScaler.load() ? "on" : "off"));
-			if (s.upscalerBackend.load() == 2 && !a_st.streamlineLoaded && start.upscalerBackend != 2)
+			if (!a_st.enb && s.upscalerBackend.load() == 2 && !a_st.streamlineLoaded && start.upscalerBackend != 2)
 				pending.push_back("DLSS upscaler (NVIDIA Streamline loads at startup)");
 			return pending;
 		}
@@ -1123,7 +1126,7 @@ namespace Menu
 					OptionCombo("##otherNonEnbUp", s.upscalerBackend,
 						{ { "AMD FSR", a_st.ffxLoaded, "AMD runtime DLLs not found" },
 							{ "Intel XeSS (any GPU)" },
-							{ "NVIDIA DLSS / DLAA", nv, "Needs NVIDIA RTX" } }, false);
+							{ "NVIDIA DLSS / DLAA", nv, "Needs NVIDIA RTX" } }, false, nullptr, false);
 
 					static const char* const kQualities[] = { "Native AA (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
 					int q = static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4));
@@ -1178,7 +1181,7 @@ namespace Menu
 					ImGui::EndDisabled();
 				} else {
 					UiRow("Upscaler (ENB)");
-					OptionCombo("##otherEnbUp", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false);
+					OptionCombo("##otherEnbUp", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false, nullptr, false);
 
 					static const char* const kEnbQualities[] = { "Native (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
 					const int qIdx = s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0;
@@ -1226,7 +1229,7 @@ namespace Menu
 
 					BoolRow("Native-resolution UI (ENB)", s.enbSharpUI, false,
 						"Draws HUD and menus at full display resolution on top of the upscaled world when rendering smaller.");
-					BoolRow("Texture sharpening (ENB)", s.enbTextureSharpening, false,
+					BoolRow("Texture sharpening (ENB)", s.enbTextureSharpening, true,
 						"Applies negative texture LOD bias so world textures stay crisp.");
 				}
 			}
