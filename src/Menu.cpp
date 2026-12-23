@@ -113,6 +113,15 @@ namespace Menu
 				ImGui::SetTooltip("%s", a_text);
 		}
 
+		void SubNote(const char* a_text)
+		{
+			if (!a_text)
+				return;
+			ImGui::PushStyleColor(ImGuiCol_Text, kGrey);
+			ImGui::TextWrapped("%s", a_text);
+			ImGui::PopStyleColor();
+		}
+
 		bool BoolRow(const char* a_label, std::atomic<bool>& a_value, bool a_restart = false, const char* a_hint = nullptr)
 		{
 			bool v = a_value.load();
@@ -297,6 +306,7 @@ namespace Menu
 			auto& s = Config::Get();
 
 			ImGui::SeparatorText(a_st.enb ? "Upscaling & Anti-Aliasing (ENB)" : "Upscaling & Anti-Aliasing");
+			SubNote("Smooths jagged edges and can render at lower resolution for higher FPS.");
 			BoolRow("Enable upscaling / anti-aliasing", s.upscaling, false,
 				"Replaces Skyrim's built-in TAA with the selected upscaler.");
 
@@ -316,6 +326,7 @@ namespace Menu
 						OptionCombo("Render size##enb", s.enbQuality,
 							{ { "Native (100%)", false, "Turn 'Render smaller' off for native" }, { "Quality (67%)" }, { "Balanced (59%)" }, { "Performance (50%)" }, { "Ultra Performance (33%)" } },
 							true, "Internal resolution for Skyrim and ENB when 'Render smaller' is enabled.");
+						SubNote("100% = sharpest; 67% (Quality) = best FPS/quality balance.");
 					}
 
 					float sharp = s.enbSharpness.load();
@@ -345,6 +356,7 @@ namespace Menu
 						Config::MarkDirty();
 					}
 					Hint("Lower percentage = higher FPS. Native AA renders at 100% for maximum sharpness.");
+					SubNote("100% (Native AA) = sharpest; 67% (Quality) = best FPS/quality balance.");
 
 					float sharp = s.sharpness.load();
 					ImGui::SetNextItemWidth(kControlWidth);
@@ -358,12 +370,13 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("Frame Generation");
+			SubNote("Generates extra frames between real ones for smoother motion (e.g. 40 real -> 80 shown at 2x).");
 			const bool fgBackendLockedByOpti = a_st.optiScalerLoaded;
 			const bool fgPassthroughByOpti = a_st.optiScalerLoaded && !a_st.optiScalerFeedFsrFg;
 			if (fgPassthroughByOpti)
-				ImGui::TextColored(kBlue, "Handled by OptiScaler (passthrough; FPS readout shows base FPS, not OptiFG output).");
+				ImGui::TextColored(kBlue, "Controlled by OptiScaler (passthrough mode; FPS readout shows real FPS, not OptiFG).");
 			else if (fgBackendLockedByOpti)
-				ImGui::TextColored(kBlue, "Feeding FSR FG + HUD-less to OptiScaler (auto-selected from OptiScaler.ini FGInput).");
+				ImGui::TextColored(kBlue, "Controlled by OptiScaler (Slop feeds frame data + HUD-less to OptiScaler).");
 			ImGui::BeginDisabled(!a_st.proxyActive || fgPassthroughByOpti);
 			BoolRow("Enable frame generation", s.frameGeneration, false,
 				"Generates intermediate frames to multiply displayed smoothness.");
@@ -405,6 +418,7 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("OptiScaler");
+			SubNote("Optional wrapper for FSR 4 / OptiFG and extra tweaks. Leave off unless you installed OptiScaler.");
 			BoolRow("Enable OptiScaler", s.optiScaler, true,
 				"Loads Data\\OptiScaler\\OptiScaler.asi (rename OptiScaler's DLL to OptiScaler.asi) and hands off a plain D3D12 swap chain\n"
 				"so OptiScaler owns both upscaling and frame generation. Press Insert in-game (or ShortcutKey in OptiScaler.ini).");
@@ -419,6 +433,7 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("FPS Limit");
+			SubNote("Caps displayed FPS. On FreeSync/G-Sync monitors, click the (VRR) button.");
 			if (s.forceUnlockFramerate.load()) {
 				ImGui::TextColored(kYellow, "Force override VSync & FPS cap is enabled (see VSync, Overrides & Other Limiters below).");
 			} else {
@@ -614,6 +629,7 @@ namespace Menu
 			}
 
 			if (ImGui::CollapsingHeader("Frame Generation & Latency")) {
+				SubNote("Controls input lag reduction and when frame generation stays active.");
 				const auto wantedFg = std::min(s.frameGenBackend.load(), 2u);
 				const char* llLabel = wantedFg == 2 ? "Low latency (NVIDIA Reflex)" :
 				                      wantedFg == 1 ? "Low latency (Intel XeLL)" :
@@ -646,6 +662,7 @@ namespace Menu
 			}
 
 			if (ImGui::CollapsingHeader("VSync, Overrides & Other Limiters")) {
+				SubNote("Manages VSync and checks if another mod, ENB, or GPU driver is capping your FPS.");
 				ImGui::BeginDisabled(s.forceUnlockFramerate.load());
 				OptionCombo("VSync", s.vsyncOverride, { { "Auto (off during FG)" }, { "Force off" }, { "Force on" } }, false,
 					"Auto disables VSync during frame generation to prevent stutter and latency.");
@@ -677,7 +694,8 @@ namespace Menu
 				}
 			}
 
-			if (ImGui::CollapsingHeader("Compatibility & Inactive Profile")) {
+			if (ImGui::CollapsingHeader("Inactive Profile & GPU Spoof")) {
+				SubNote("Pre-configure the mode you aren't using right now (ENB vs Non-ENB), or enable NVIDIA GPU spoof.");
 				BoolRow("Report GPU as NVIDIA to DLSS components", s.spoofNvidia, true,
 					"For third-party DLSS-on-AMD translation layers only. Does nothing on its own.");
 				ImGui::Spacing();
@@ -819,17 +837,31 @@ namespace Menu
 		}
 
 		// ---- Tab: OptiScaler (OptiScaler-style 2-column layout + full INI editor) -------------
-		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_maxWidth = 175.0f)
+		void RenderOptiScalerEntry(std::size_t a_idx, const char* a_idSuffix, int& a_capturingIdx, float a_maxWidth = 122.0f,
+			const char* a_displayLabel = nullptr, const char* a_plainHint = nullptr)
 		{
 			auto& entries = OptiScalerIni::Entries();
 			if (a_idx >= entries.size())
 				return;
 			auto& e = entries[a_idx];
 			const bool changed = e.value != e.originalValue;
-			const std::string id = std::format("{}##opti_{}_{}", e.key, a_idx, a_idSuffix);
+			const char* visibleLabel = (a_displayLabel && a_displayLabel[0] != '\0') ? a_displayLabel : e.key.c_str();
+			const std::string id = std::format("{}##opti_{}_{}", visibleLabel, a_idx, a_idSuffix);
+			std::string tooltip;
+			if (a_plainHint && a_plainHint[0] != '\0') {
+				tooltip = a_plainHint;
+				tooltip += std::format("\nINI: [{}] {}", e.section, e.key);
+			}
+			if (!e.comment.empty()) {
+				if (!tooltip.empty())
+					tooltip += "\n\n";
+				tooltip += e.comment;
+			}
+			const char* tipPtr = tooltip.empty() ? nullptr : tooltip.c_str();
+
 			ImVec2 avail{};
 			ImGui::GetContentRegionAvail(&avail);
-			const float itemW = std::clamp(avail.x * 0.50f, 110.0f, a_maxWidth);
+			const float itemW = std::clamp(avail.x * 0.36f, 88.0f, a_maxWidth);
 
 			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
 				const bool capturing = (a_capturingIdx == static_cast<int>(a_idx));
@@ -861,12 +893,12 @@ namespace Menu
 					}
 				}
 				const std::string btnText = capturing ? "Press key... (Esc)" : OptiScalerIni::VkDisplayName(e.value);
-				const float hkReserve = e.acceptsAuto ? 175.0f : 130.0f;
-				const float hkBtnW = std::clamp(avail.x - hkReserve, 72.0f, 130.0f);
+				const float hkReserve = e.acceptsAuto ? 148.0f : 112.0f;
+				const float hkBtnW = std::clamp(avail.x - hkReserve, 64.0f, 94.0f);
 				if (ImGui::Button(std::format("{}##hk_{}_{}", btnText, a_idx, a_idSuffix).c_str(), ImVec2{ hkBtnW, 0.0f }))
 					a_capturingIdx = capturing ? -1 : static_cast<int>(a_idx);
-				Hint(e.comment.empty() ? "Single-key OptiScaler hotkey (two-key combos are not supported; pressing OptiScaler's active key may also toggle its overlay)."
-				                       : (e.comment + "\n\nNote: OptiScaler accepts a single key only; pressing its active key may also toggle its overlay.").c_str());
+				Hint(tipPtr ? (tooltip + "\n\nNote: OptiScaler accepts a single key only; pressing its active key may also toggle its overlay.").c_str()
+				            : "Single-key OptiScaler hotkey (two-key combos are not supported; pressing OptiScaler's active key may also toggle its overlay).");
 				ImGui::SameLine();
 				if (ImGui::SmallButton(std::format("Off##hkd_{}_{}", a_idx, a_idSuffix).c_str())) {
 					e.value = "-1";
@@ -882,7 +914,7 @@ namespace Menu
 					}
 				}
 				ImGui::SameLine();
-				ImGui::Text("%s", e.key.c_str());
+				ImGui::Text("%s", visibleLabel);
 			} else if (e.kind == OptiScalerIni::WidgetKind::kBoolAuto) {
 				std::vector<const char*> opts;
 				if (e.acceptsAuto)
@@ -901,7 +933,7 @@ namespace Menu
 					}
 					ImGui::EndCombo();
 				}
-				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+				Hint(tipPtr);
 			} else if (e.kind == OptiScalerIni::WidgetKind::kEnum) {
 				const auto choices = OptiScalerIni::EnumChoicesFor(e);
 				std::string vLow = e.value;
@@ -922,14 +954,14 @@ namespace Menu
 					}
 					ImGui::EndCombo();
 				}
-				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+				Hint(tipPtr);
 			} else {
 				char buf[1024]{};
 				std::strncpy(buf, e.value.c_str(), sizeof(buf) - 1);
 				ImGui::SetNextItemWidth(itemW);
 				if (ImGui::InputText(id.c_str(), buf, sizeof(buf)))
 					e.value = buf;
-				Hint(e.comment.empty() ? nullptr : e.comment.c_str());
+				Hint(tipPtr);
 			}
 
 			if (e.acceptsAuto && e.kind != OptiScalerIni::WidgetKind::kHotkey && e.value != "auto") {
@@ -968,227 +1000,247 @@ namespace Menu
 				OptiScalerIni::Load();
 			}
 
-			// ---- Compact top toolbar (OptiScaler-style header bar) ----------------------------
-			BoolRow("Enable OptiScaler##optitab", s.optiScaler, true,
-				"Loads Data\\OptiScaler\\OptiScaler.asi and hands off D3D12 upscaling / FSR FG + HUD-less to OptiScaler.");
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|");
-			ImGui::SameLine();
-			const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
-			if (optiChanged) {
-				ImGui::TextColored(kYellow, "Restart required (%s)", a_st.optiScalerStatus.c_str());
-			} else if (a_st.optiScalerState == Config::OptiScalerState::kOk) {
-				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s",
-					a_st.optiScalerRoles.empty() ? a_st.optiScalerStatus.c_str() : a_st.optiScalerRoles.c_str());
-			} else if (a_st.optiScalerState == Config::OptiScalerState::kWarn) {
-				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
-				if (a_st.optiScalerLoaded && !a_st.optiScalerRoles.empty()) {
-					ImGui::SameLine();
-					ImGui::TextColored(kBlue, "[%s]", a_st.optiScalerRoles.c_str());
-				}
-			} else if (a_st.optiScalerState == Config::OptiScalerState::kError) {
-				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
-			} else {
-				ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
-			}
+			// ---- Dark compact OptiScaler panel ------------------------------------------------
+			ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{ 0.06f, 0.06f, 0.08f, 0.94f });
+			ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{ 0.24f, 0.27f, 0.34f, 0.85f });
+			ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{ 0.13f, 0.14f, 0.18f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{ 0.20f, 0.22f, 0.28f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{ 0.26f, 0.29f, 0.36f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4{ 0.09f, 0.10f, 0.13f, 0.98f });
+			ImGui::PushStyleColor(ImGuiCol_Header, ImVec4{ 0.16f, 0.18f, 0.24f, 0.90f });
+			ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4{ 0.22f, 0.25f, 0.33f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{ 0.17f, 0.20f, 0.26f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{ 0.25f, 0.29f, 0.38f, 1.00f });
+			ImGui::PushStyleColor(ImGuiCol_TableRowBg, ImVec4{ 0.08f, 0.08f, 0.11f, 0.55f });
+			ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, ImVec4{ 0.11f, 0.11f, 0.15f, 0.55f });
 
-			if (!OptiScalerIni::IsLoaded()) {
-				ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
-				ImGui::Spacing();
-				ImGui::TextColored(kYellow, "%s", OptiScalerIni::LastError().c_str());
-				ImGui::TextWrapped("Place OptiScaler files in Data\\OptiScaler\\ (rename OptiScaler.dll to OptiScaler.asi) and click Reload.");
-				if (ImGui::Button("Reload OptiScaler.ini")) {
-					OptiScalerIni::Load();
-					externalConflict = false;
-					saveMsg.clear();
-				}
-				return;
-			}
+			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{ 4.0f, 2.0f });
+			ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{ 6.0f, 3.0f });
+			ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2{ 5.0f, 2.0f });
+			ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
 
-			if (ImGui::Button("Apply Skyrim Safe Defaults")) {
-				OptiScalerIni::ApplySkyrimDefaults(a_st.vendor);
-				saveMsg = "Applied Skyrim defaults (click Save OptiScaler.ini, then restart Skyrim).";
-				saveMsgErr = false;
-			}
-			Hint("Sets Skyrim-safe defaults:\n"
-			     "  [Upscalers] Dx12Upscaler=fsr31 (AMD/Intel; left unchanged on NVIDIA or unknown GPU)\n"
-			     "  [FrameGen] Enabled=true, FGInput=fsrfg, FGOutput=fsrfg\n"
-			     "  [FSRFG] AllowAsync=false, FramePacingTuning=false\n"
-			     "  [FSR] FsrAgilitySDKUpgrade=false\n"
-			     "  [Menu] OverlayMenu=true\n"
-			     "  [Hotfix] ManualInputPolling=true\n"
-			     "  [Log] LogToFile=true, LogLevel=2");
-			ImGui::SameLine();
-			const bool dirty = OptiScalerIni::IsDirty();
-			if (ImGui::Button(dirty ? "Save OptiScaler.ini *" : "Save OptiScaler.ini")) {
-				const auto r = OptiScalerIni::Save(false);
-				if (r == OptiScalerIni::SaveResult::kOk) {
-					externalConflict = false;
-					saveMsg = "Saved OptiScaler.ini - restart Skyrim to apply changes.";
-					saveMsgErr = false;
-				} else if (r == OptiScalerIni::SaveResult::kChangedOnDisk) {
-					externalConflict = true;
-					saveMsg = "OptiScaler.ini changed on disk since it was loaded.";
-					saveMsgErr = true;
-				} else {
-					saveMsg = OptiScalerIni::LastError();
-					saveMsgErr = true;
-				}
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("Reload")) {
-				OptiScalerIni::Load();
-				externalConflict = false;
-				capturingIdx = -1;
-				saveMsg = "Reloaded OptiScaler.ini from disk.";
-				saveMsgErr = false;
-			}
-			ImGui::SameLine();
-			ImGui::TextColored(kGrey, "|  %s", OptiScalerIni::ResolvedPath().c_str());
-
-			if (OptiScalerIni::HasDualIni())
-				ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
-
-			if (externalConflict) {
-				ImGui::TextColored(kYellow, "OptiScaler.ini was modified externally (e.g. by OptiScaler's overlay).");
-				if (ImGui::Button("Overwrite Disk File")) {
-					if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
-						externalConflict = false;
-						saveMsg = "Overwrote OptiScaler.ini - restart Skyrim to apply changes.";
-						saveMsgErr = false;
-					} else {
-						saveMsg = OptiScalerIni::LastError();
-						saveMsgErr = true;
-					}
-				}
+			if (ImGui::BeginChild("##optiPanel", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+				// ---- Compact top toolbar (OptiScaler-style header bar) ------------------------
+				BoolRow("Enable OptiScaler##optitab", s.optiScaler, true,
+					"Loads Data\\OptiScaler\\OptiScaler.asi and hands off D3D12 upscaling / FSR FG + HUD-less to OptiScaler.");
 				ImGui::SameLine();
-				if (ImGui::Button("Discard & Reload")) {
-					OptiScalerIni::Load();
-					externalConflict = false;
-					capturingIdx = -1;
-					saveMsg = "Reloaded external OptiScaler.ini.";
-					saveMsgErr = false;
+				ImGui::TextColored(kGrey, "|");
+				ImGui::SameLine();
+				const bool optiChanged = s.optiScaler.load() != Config::Startup().optiScaler;
+				if (optiChanged) {
+					ImGui::TextColored(kYellow, "Restart required (%s)", a_st.optiScalerStatus.c_str());
+				} else if (a_st.optiScalerState == Config::OptiScalerState::kOk) {
+					ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s",
+						a_st.optiScalerRoles.empty() ? a_st.optiScalerStatus.c_str() : a_st.optiScalerRoles.c_str());
+				} else if (a_st.optiScalerState == Config::OptiScalerState::kWarn) {
+					ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
+					if (a_st.optiScalerLoaded && !a_st.optiScalerRoles.empty()) {
+						ImGui::SameLine();
+						ImGui::TextColored(kBlue, "[%s]", a_st.optiScalerRoles.c_str());
+					}
+				} else {
+					ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
 				}
-			}
 
-			if (!saveMsg.empty())
-				ImGui::TextColored(saveMsgErr ? kRed : kYellow, "%s", saveMsg.c_str());
-			else if (dirty)
-				ImGui::TextColored(kYellow, "Unsaved edits to OptiScaler.ini (changes take effect after restarting Skyrim).");
-			else if (OptiScalerIni::SavedThisSession())
-				ImGui::TextColored(kYellow, "OptiScaler.ini saved this session - restart Skyrim to apply.");
-
-			// ---- OptiScaler-style 2-column main dashboard -------------------------------------
-			auto& entries = OptiScalerIni::Entries();
-			auto drawKey = [&](const char* a_sec, const char* a_key) {
-				if (auto* e = OptiScalerIni::Find(a_sec, a_key)) {
-					const auto idx = static_cast<std::size_t>(e - entries.data());
-					RenderOptiScalerEntry(idx, "q", capturingIdx, 165.0f);
-				}
-			};
-
-			ImGui::Spacing();
-			if (ImGui::BeginTable("##optiDashboard", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX)) {
-				ImGui::TableNextRow();
-
-				// Left column: Upscalers, Sharpness / CAS, Output Scaling
-				ImGui::TableSetColumnIndex(0);
-				ImGui::SeparatorText("Upscalers & FSR");
-				drawKey("Upscalers", "Dx12Upscaler");
-				drawKey("FSR", "Fsr4Update");
-				drawKey("FSR", "Fsr4ForceEnableInt8");
-				drawKey("FSR", "UpscalerIndex");
-				drawKey("FSR", "Fsr4Preset");
-				drawKey("FSR", "FsrAgilitySDKUpgrade");
-
-				ImGui::Spacing();
-				ImGui::SeparatorText("Sharpness & RCAS / CAS");
-				drawKey("Sharpness", "OverrideSharpness");
-				drawKey("Sharpness", "Sharpness");
-				drawKey("CAS", "Enabled");
-				drawKey("CAS", "MotionSharpnessEnabled");
-				drawKey("CAS", "UseDepthAwareSharpen");
-
-				ImGui::Spacing();
-				ImGui::SeparatorText("Output Scaling");
-				drawKey("OutputScaling", "Enabled");
-				drawKey("OutputScaling", "Multiplier");
-				drawKey("OutputScaling", "Downscaler");
-
-				// Right column: Frame Generation, Overlay & Hotkeys, Logging
-				ImGui::TableSetColumnIndex(1);
-				ImGui::SeparatorText("Frame Generation");
-				drawKey("FrameGen", "Enabled");
-				drawKey("FrameGen", "FGInput");
-				drawKey("FrameGen", "FGOutput");
-				drawKey("FrameGen", "FTInput");
-				drawKey("FSRFG", "AllowAsync");
-				drawKey("FSRFG", "FramePacingTuning");
-				drawKey("FSRFG", "DisableFlipMetering");
-				drawKey("OptiFG", "HUDFix");
-
-				ImGui::Spacing();
-				ImGui::SeparatorText("Overlay, Hotkeys & Input");
-				drawKey("Menu", "OverlayMenu");
-				drawKey("Menu", "ShortcutKey");
-				drawKey("Hotfix", "ManualInputPolling");
-				drawKey("Menu", "ShowFps");
-				drawKey("Menu", "FpsOverlayPos");
-				drawKey("Menu", "FpsOverlayType");
-				drawKey("Menu", "FGShortcutKey");
-
-				ImGui::Spacing();
-				ImGui::SeparatorText("Logging");
-				drawKey("Log", "LogToFile");
-				drawKey("Log", "LogLevel");
-
-				ImGui::EndTable();
-			}
-
-			// ---- Full OptiScaler.ini browser (collapsible, 2-column grid per section) ---------
-			ImGui::Spacing();
-			if (ImGui::CollapsingHeader("All OptiScaler.ini Settings (Full Editor)##optiAll")) {
-				ImGui::SetNextItemWidth(kControlWidth);
-				ImGui::InputText("Filter settings", filterBuf, sizeof(filterBuf));
-				if (filterBuf[0] != '\0') {
+				if (!OptiScalerIni::IsLoaded()) {
+					ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
+					ImGui::Spacing();
+					ImGui::TextColored(kYellow, "%s", OptiScalerIni::LastError().c_str());
+					ImGui::TextWrapped("Place OptiScaler files in Data\\OptiScaler\\ (rename OptiScaler.dll to OptiScaler.asi) and click Reload.");
+					if (ImGui::Button("Reload OptiScaler.ini")) {
+						OptiScalerIni::Load();
+						externalConflict = false;
+						saveMsg.clear();
+					}
+				} else {
+					if (ImGui::Button("Apply Skyrim Safe Defaults")) {
+						OptiScalerIni::ApplySkyrimDefaults(a_st.vendor);
+						saveMsg = "Applied Skyrim defaults (click Save OptiScaler.ini, then restart Skyrim).";
+						saveMsgErr = false;
+					}
+					Hint("Sets Skyrim-safe defaults:\n"
+					     "  [Upscalers] Dx12Upscaler=fsr31 (AMD/Intel; left unchanged on NVIDIA or unknown GPU)\n"
+					     "  [FrameGen] Enabled=true, FGInput=fsrfg, FGOutput=fsrfg\n"
+					     "  [FSRFG] AllowAsync=false, FramePacingTuning=false\n"
+					     "  [FSR] FsrAgilitySDKUpgrade=false\n"
+					     "  [Menu] OverlayMenu=true\n"
+					     "  [Hotfix] ManualInputPolling=true\n"
+					     "  [Log] LogToFile=true, LogLevel=2");
 					ImGui::SameLine();
-					if (ImGui::SmallButton("Clear##optifilter"))
-						filterBuf[0] = '\0';
-				}
-
-				std::string filterLower(filterBuf);
-				std::ranges::transform(filterLower, filterLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				const bool filtering = !filterLower.empty();
-
-				for (const auto& sec : OptiScalerIni::Sections()) {
-					std::vector<std::size_t> matched;
-					if (!filtering) {
-						matched = sec.entryIndices;
-					} else {
-						const bool secHit = sec.nameLower.find(filterLower) != std::string::npos;
-						for (const auto idx : sec.entryIndices) {
-							const auto& e = entries[idx];
-							if (secHit || e.keyLower.find(filterLower) != std::string::npos || e.commentLower.find(filterLower) != std::string::npos)
-								matched.push_back(idx);
+					const bool dirty = OptiScalerIni::IsDirty();
+					if (ImGui::Button(dirty ? "Save OptiScaler.ini *" : "Save OptiScaler.ini")) {
+						const auto r = OptiScalerIni::Save(false);
+						if (r == OptiScalerIni::SaveResult::kOk) {
+							externalConflict = false;
+							saveMsg = "Saved OptiScaler.ini - restart Skyrim to apply changes.";
+							saveMsgErr = false;
+						} else if (r == OptiScalerIni::SaveResult::kChangedOnDisk) {
+							externalConflict = true;
+							saveMsg = "OptiScaler.ini changed on disk since it was loaded.";
+							saveMsgErr = true;
+						} else {
+							saveMsg = OptiScalerIni::LastError();
+							saveMsgErr = true;
 						}
 					}
-					if (matched.empty())
-						continue;
-					if (filtering)
-						ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-					if (ImGui::CollapsingHeader(std::format("[{}] ({})##optisec", sec.name, matched.size()).c_str())) {
-						if (ImGui::BeginTable(std::format("##optisecTbl_{}", sec.name).c_str(), 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
-							for (std::size_t i = 0; i < matched.size(); ++i) {
-								if ((i % 2) == 0)
-									ImGui::TableNextRow();
-								ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
-								RenderOptiScalerEntry(matched[i], "all", capturingIdx, 155.0f);
+					ImGui::SameLine();
+					if (ImGui::Button("Reload")) {
+						OptiScalerIni::Load();
+						externalConflict = false;
+						capturingIdx = -1;
+						saveMsg = "Reloaded OptiScaler.ini from disk.";
+						saveMsgErr = false;
+					}
+					ImGui::SameLine();
+					ImGui::TextColored(kGrey, "|  %s", OptiScalerIni::ResolvedPath().c_str());
+
+					if (OptiScalerIni::HasDualIni())
+						ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
+
+					if (externalConflict) {
+						ImGui::TextColored(kYellow, "OptiScaler.ini was modified externally (e.g. by OptiScaler's overlay).");
+						if (ImGui::Button("Overwrite Disk File")) {
+							if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
+								externalConflict = false;
+								saveMsg = "Overwrote OptiScaler.ini - restart Skyrim to apply changes.";
+								saveMsgErr = false;
+							} else {
+								saveMsg = OptiScalerIni::LastError();
+								saveMsgErr = true;
 							}
-							ImGui::EndTable();
+						}
+						ImGui::SameLine();
+						if (ImGui::Button("Discard & Reload")) {
+							OptiScalerIni::Load();
+							externalConflict = false;
+							capturingIdx = -1;
+							saveMsg = "Reloaded external OptiScaler.ini.";
+							saveMsgErr = false;
+						}
+					}
+
+					if (!saveMsg.empty())
+						ImGui::TextColored(saveMsgErr ? kRed : kYellow, "%s", saveMsg.c_str());
+					else if (dirty)
+						ImGui::TextColored(kYellow, "Unsaved edits to OptiScaler.ini (changes take effect after restarting Skyrim).");
+					else if (OptiScalerIni::SavedThisSession())
+						ImGui::TextColored(kYellow, "OptiScaler.ini saved this session - restart Skyrim to apply.");
+
+					SubNote("Edits Data\\OptiScaler\\OptiScaler.ini (hover any field for its INI key and description). Click Save, then restart Skyrim.");
+
+					// ---- OptiScaler-style compact 2-column main dashboard ---------------------
+					auto& entries = OptiScalerIni::Entries();
+					auto drawKey = [&](const char* a_sec, const char* a_key, const char* a_label, const char* a_hint) {
+						if (auto* e = OptiScalerIni::Find(a_sec, a_key)) {
+							const auto idx = static_cast<std::size_t>(e - entries.data());
+							RenderOptiScalerEntry(idx, "q", capturingIdx, 122.0f, a_label, a_hint);
+						}
+					};
+
+					if (ImGui::BeginTable("##optiDashboard", 2,
+						ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) {
+						ImGui::TableNextRow();
+
+						// Left column: Upscalers, Sharpness / CAS, Output Scaling
+						ImGui::TableSetColumnIndex(0);
+						ImGui::SeparatorText("Upscalers & FSR");
+						drawKey("Upscalers", "Dx12Upscaler", "Output Upscaler", "Which upscaler OptiScaler outputs (fsr31 = FSR 3/4, xess = XeSS, dlss = DLSS).");
+						drawKey("FSR", "Fsr4Update", "FSR 4 Upgrade", "Automatically upgrades FSR 3.1 to FSR 4 on supported AMD GPUs.");
+						drawKey("FSR", "Fsr4ForceEnableInt8", "Force FSR 4 INT8", "Forces INT8 FSR 4 path (for GPUs without FP8 support).");
+						drawKey("FSR", "UpscalerIndex", "FSR Model Index", "Selects which FSR model preset OptiScaler uses (0 = default).");
+						drawKey("FSR", "Fsr4Preset", "FSR 4 Quality Preset", "Overrides the FSR 4 internal quality/sharpness model.");
+						drawKey("FSR", "FsrAgilitySDKUpgrade", "Agility SDK Upgrade", "Keep false in Skyrim; enabling can cause crashes.");
+
+						ImGui::SeparatorText("Sharpness & RCAS / CAS");
+						drawKey("Sharpness", "OverrideSharpness", "Override Sharpness", "Lets OptiScaler replace the game's sharpness value with the setting below.");
+						drawKey("Sharpness", "Sharpness", "Sharpness Amount", "Strength of OptiScaler's sharpening pass (0.0 - 1.0).");
+						drawKey("CAS", "Enabled", "Enable CAS", "Enables Contrast Adaptive Sharpening after upscaling.");
+						drawKey("CAS", "MotionSharpnessEnabled", "Motion Sharpness", "Reduces sharpening during fast camera movement to avoid shimmer.");
+						drawKey("CAS", "UseDepthAwareSharpen", "Depth-Aware Sharpen", "Avoids oversharpening distant background objects.");
+
+						ImGui::SeparatorText("Output Scaling");
+						drawKey("OutputScaling", "Enabled", "Enable Output Scaling", "Scales the upscaled image to a custom multiplier before final output.");
+						drawKey("OutputScaling", "Multiplier", "Scale Multiplier", "Output resolution multiplier (e.g. 1.5 = supersampling, <1.0 = downscale).");
+						drawKey("OutputScaling", "Downscaler", "Downscaler Filter", "Filter used when Output Scaling downscales the image.");
+
+						// Right column: Frame Generation, Overlay & Hotkeys, Logging
+						ImGui::TableSetColumnIndex(1);
+						ImGui::SeparatorText("Frame Generation");
+						drawKey("FrameGen", "Enabled", "Enable OptiScaler FG", "Master switch for OptiScaler's frame generation.");
+						drawKey("FrameGen", "FGInput", "FG Input Source", "fsrfg = Slop feeds FSR FG + HUD-less to OptiScaler (recommended for Skyrim).");
+						drawKey("FrameGen", "FGOutput", "FG Output Engine", "Which frame generator OptiScaler outputs (fsrfg = AMD FSR FG, nukems = DLSSG-to-FSR).");
+						drawKey("FrameGen", "FTInput", "Frame Time Input", "Source used for frame pacing timing (auto recommended).");
+						drawKey("FSRFG", "AllowAsync", "Async Compute FG", "Keep false in Skyrim to prevent crashes and stutter.");
+						drawKey("FSRFG", "FramePacingTuning", "Frame Pacing Tuning", "Keep false in Skyrim; Slop/FSR handles pacing.");
+						drawKey("FSRFG", "DisableFlipMetering", "Disable Flip Metering", "Disables DX12 flip metering if frame pacing feels uneven.");
+						drawKey("OptiFG", "HUDFix", "OptiFG HUD Fix", "Helps prevent UI/HUD ghosting when using OptiFG.");
+
+						ImGui::SeparatorText("Overlay, Hotkeys & Input");
+						drawKey("Menu", "OverlayMenu", "Show OptiScaler Overlay", "Enables OptiScaler's own in-game overlay menu.");
+						drawKey("Menu", "ShortcutKey", "Overlay Hotkey", "Key to open/close OptiScaler's overlay (default: Insert).");
+						drawKey("Hotfix", "ManualInputPolling", "Manual Input Polling", "Keep true in Skyrim so Insert/hotkeys work reliably.");
+						drawKey("Menu", "ShowFps", "OptiScaler FPS Counter", "Shows OptiScaler's built-in FPS overlay.");
+						drawKey("Menu", "FpsOverlayPos", "FPS Counter Position", "Screen corner for OptiScaler's FPS counter.");
+						drawKey("Menu", "FpsOverlayType", "FPS Counter Detail", "How much info OptiScaler's FPS counter displays.");
+						drawKey("Menu", "FGShortcutKey", "FG Toggle Hotkey", "Single key to toggle OptiScaler frame generation on/off.");
+
+						ImGui::SeparatorText("Logging");
+						drawKey("Log", "LogToFile", "Write OptiScaler.log", "Saves OptiScaler's diagnostic log to disk.");
+						drawKey("Log", "LogLevel", "Log Detail Level", "2 = Info (recommended), 0 = Trace (very verbose).");
+
+						ImGui::EndTable();
+					}
+
+					// ---- Full OptiScaler.ini browser (collapsible, 2-column grid per section) -
+					ImGui::Spacing();
+					if (ImGui::CollapsingHeader("All OptiScaler.ini Settings (Full Editor)##optiAll")) {
+						ImGui::SetNextItemWidth(kControlWidth);
+						ImGui::InputText("Filter settings", filterBuf, sizeof(filterBuf));
+						if (filterBuf[0] != '\0') {
+							ImGui::SameLine();
+							if (ImGui::SmallButton("Clear##optifilter"))
+								filterBuf[0] = '\0';
+						}
+
+						std::string filterLower(filterBuf);
+						std::ranges::transform(filterLower, filterLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+						const bool filtering = !filterLower.empty();
+
+						for (const auto& sec : OptiScalerIni::Sections()) {
+							std::vector<std::size_t> matched;
+							if (!filtering) {
+								matched = sec.entryIndices;
+							} else {
+								const bool secHit = sec.nameLower.find(filterLower) != std::string::npos;
+								for (const auto idx : sec.entryIndices) {
+									const auto& e = entries[idx];
+									if (secHit || e.keyLower.find(filterLower) != std::string::npos || e.commentLower.find(filterLower) != std::string::npos)
+										matched.push_back(idx);
+								}
+							}
+							if (matched.empty())
+								continue;
+							if (filtering)
+								ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+							if (ImGui::CollapsingHeader(std::format("[{}] ({})##optisec", sec.name, matched.size()).c_str())) {
+								if (ImGui::BeginTable(std::format("##optisecTbl_{}", sec.name).c_str(), 2,
+									ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg)) {
+									for (std::size_t i = 0; i < matched.size(); ++i) {
+										if ((i % 2) == 0)
+											ImGui::TableNextRow();
+										ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
+										RenderOptiScalerEntry(matched[i], "all", capturingIdx, 122.0f);
+									}
+									ImGui::EndTable();
+								}
+							}
 						}
 					}
 				}
 			}
+			ImGui::EndChild();
+			ImGui::PopStyleVar(4);
+			ImGui::PopStyleColor(12);
 		}
 
 		// ---- Tab 3: Guide (plain-English explanation of every option) -------------------------
