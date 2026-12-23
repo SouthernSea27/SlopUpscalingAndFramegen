@@ -94,7 +94,7 @@ namespace Menu
 		{
 			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus, optiScalerRoles;
 			std::vector<std::string> versions;
-			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, optiScalerFgActive = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
@@ -122,6 +122,7 @@ namespace Menu
 			c.streamlineLoaded = st.streamlineLoaded;
 			c.optiScalerLoaded = st.optiScalerLoaded;
 			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
+			c.optiScalerFgActive = st.optiScalerFgActive;
 			c.optiScalerState = st.optiScalerState;
 			c.optiScalerStatus = st.optiScalerStatus;
 			c.optiScalerRoles = st.optiScalerRoles;
@@ -318,7 +319,7 @@ namespace Menu
 			auto& s = Config::Get();
 			const auto diag = Diagnostics::Current();
 			const bool optiOk = (a_st.optiScalerState == Config::OptiScalerState::kOk);
-			const bool optiFg = optiOk && a_st.optiScalerRoles.find("+ FG") != std::string::npos;
+			const bool optiFg = a_st.optiScalerFgActive;
 
 			struct Seg
 			{
@@ -487,7 +488,9 @@ namespace Menu
 				Tip(a_tip);
 				return clicked;
 			};
-			if (presetBtn("Auto", isAuto, "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap.")) {
+			if (presetBtn("Auto", isAuto, a_st.enb
+				? "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap. (ENB: requires restart)"
+				: "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap.")) {
 				s.upscaling = true;
 				if (a_st.enb) {
 					s.enbUpscalerBackend = 0;
@@ -505,7 +508,9 @@ namespace Menu
 					s.fpsCap = static_cast<std::uint32_t>(refreshVrr);
 				Config::MarkDirty();
 			}
-			if (presetBtn("Max Quality", isMaxQual, "Native 100% anti-aliasing with mild sharpening.")) {
+			if (presetBtn("Max Quality", isMaxQual, a_st.enb
+				? "Native 100% anti-aliasing with mild sharpening. (ENB: requires restart)"
+				: "Native 100% anti-aliasing with mild sharpening.")) {
 				s.upscaling = true;
 				if (a_st.enb) {
 					s.renderSmallerWithEnb = false;
@@ -516,7 +521,9 @@ namespace Menu
 				}
 				Config::MarkDirty();
 			}
-			if (presetBtn("Balanced", isBalanced, "Balanced (59%) render scale for a mix of clarity and FPS.")) {
+			if (presetBtn("Balanced", isBalanced, a_st.enb
+				? "Balanced (59%) render scale for a mix of clarity and FPS. (ENB: requires restart)"
+				: "Balanced (59%) render scale for a mix of clarity and FPS.")) {
 				s.upscaling = true;
 				if (a_st.enb) {
 					s.enbQuality = 2;
@@ -526,7 +533,9 @@ namespace Menu
 				}
 				Config::MarkDirty();
 			}
-			if (presetBtn("Max FPS", isMaxFps, "Performance (50%) render scale for highest FPS.")) {
+			if (presetBtn("Max FPS", isMaxFps, a_st.enb
+				? "Performance (50%) render scale for highest FPS. (ENB: requires restart)"
+				: "Performance (50%) render scale for highest FPS.")) {
 				s.upscaling = true;
 				if (a_st.enb) {
 					s.enbQuality = 3;
@@ -605,10 +614,10 @@ namespace Menu
 			UiRow("Quality", a_st.enb);
 			if (a_st.enb) {
 				static const char* const kEnbQualities[] = { "Native (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
-				const int curQ = s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0;
-				if (ImGui::BeginCombo("##quality", kEnbQualities[curQ])) {
+				const int qIdx = s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0;
+				if (ImGui::BeginCombo("##quality", kEnbQualities[qIdx])) {
 					for (int i = 0; i < 5; ++i) {
-						if (ImGui::Selectable(kEnbQualities[i], i == curQ)) {
+						if (ImGui::Selectable(kEnbQualities[i], i == qIdx)) {
 							if (i == 0) {
 								s.renderSmallerWithEnb = false;
 							} else {
@@ -1105,6 +1114,121 @@ namespace Menu
 				ImGui::Spacing();
 				BoolRow("Report GPU as NVIDIA to DLSS components", s.spoofNvidia, true,
 					"For third-party DLSS-on-AMD translation layers only. Does nothing on its own.");
+			}
+
+			if (ImGui::CollapsingHeader(std::format("Other Profile ({})##advOtherProf", a_st.enb ? "Non-ENB" : "ENB").c_str())) {
+				HelpText("Pre-configure the mode you are not using right now (ENB vs Non-ENB).");
+				if (a_st.enb) {
+					UiRow("Upscaler (Non-ENB)");
+					OptionCombo("##otherNonEnbUp", s.upscalerBackend,
+						{ { "AMD FSR", a_st.ffxLoaded, "AMD runtime DLLs not found" },
+							{ "Intel XeSS (any GPU)" },
+							{ "NVIDIA DLSS / DLAA", nv, "Needs NVIDIA RTX" } }, false);
+
+					static const char* const kQualities[] = { "Native AA (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
+					int q = static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4));
+					UiRow("Quality (Non-ENB)");
+					if (ImGui::Combo("##otherNonEnbQ", &q, kQualities, 5)) {
+						s.quality = static_cast<std::uint32_t>(std::clamp(q, 0, 4));
+						Config::MarkDirty();
+					}
+
+					float sharp = s.sharpness.load();
+					UiRow("Sharpness (Non-ENB)");
+					if (ImGui::SliderFloat("##otherNonEnbSharp", &sharp, 0.0f, 1.0f, "%.2f")) {
+						s.sharpness = std::clamp(sharp, 0.0f, 1.0f);
+						Config::MarkDirty();
+					}
+
+					const auto current = Config::GetUpscalerVersion();
+					UiRow("FSR version (Non-ENB)");
+					if (ImGui::BeginCombo("##otherNonEnbFsrVer", current.c_str())) {
+						if (ImGui::Selectable("Auto (newest supported)", current == "Auto")) {
+							Config::SetUpscalerVersion("Auto");
+							Config::MarkDirty();
+						}
+						for (const auto& v : a_st.versions) {
+							if (ImGui::Selectable(v.c_str(), current == v)) {
+								Config::SetUpscalerVersion(v);
+								Config::MarkDirty();
+							}
+						}
+						ImGui::EndCombo();
+					}
+
+					static const char* const kPresets[] = { "Default", "J", "K", "L", "M" };
+					int p = static_cast<int>(std::min<std::uint32_t>(s.dlssPreset.load(), 4));
+					UiRow("DLSS preset (Non-ENB)");
+					if (ImGui::Combo("##otherNonEnbDlss", &p, kPresets, 5)) {
+						s.dlssPreset = static_cast<std::uint32_t>(std::clamp(p, 0, 4));
+						Config::MarkDirty();
+					}
+
+					ImGui::BeginDisabled(!nv);
+					BoolRow("DLSS 5 Neural Rendering (Non-ENB)", s.neuralRendering, false,
+						"Experimental NVIDIA-only post-upscale pass (requires nvngx_dlssnr.dll).");
+					if (s.neuralRendering.load()) {
+						float intensity = s.neuralRenderingIntensity.load();
+						UiRow("Neural Rendering intensity (Non-ENB)");
+						if (ImGui::SliderFloat("##otherNonEnbNrInt", &intensity, 0.0f, 1.0f, "%.2f")) {
+							s.neuralRenderingIntensity = std::clamp(intensity, 0.0f, 1.0f);
+							Config::MarkDirty();
+						}
+					}
+					ImGui::EndDisabled();
+				} else {
+					UiRow("Upscaler (ENB)");
+					OptionCombo("##otherEnbUp", s.enbUpscalerBackend, { { "AMD FSR" }, { "Intel XeSS" } }, false);
+
+					static const char* const kEnbQualities[] = { "Native (100%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)", "Ultra Performance (33%)" };
+					const int qIdx = s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0;
+					UiRow("Quality (ENB)");
+					if (ImGui::BeginCombo("##otherEnbQ", kEnbQualities[qIdx])) {
+						for (int i = 0; i < 5; ++i) {
+							if (ImGui::Selectable(kEnbQualities[i], i == qIdx)) {
+								if (i == 0) {
+									s.renderSmallerWithEnb = false;
+								} else {
+									s.enbQuality = static_cast<std::uint32_t>(i);
+									s.renderSmallerWithEnb = true;
+								}
+								Config::MarkDirty();
+							}
+						}
+						ImGui::EndCombo();
+					}
+
+					float sharp = s.enbSharpness.load();
+					UiRow("Sharpness (ENB)");
+					if (ImGui::SliderFloat("##otherEnbSharp", &sharp, 0.0f, 1.0f, "%.2f")) {
+						s.enbSharpness = std::clamp(sharp, 0.0f, 1.0f);
+						Config::MarkDirty();
+					}
+
+					const auto current = Config::GetEnbUpscalerVersion();
+					UiRow("FSR version (ENB)");
+					if (ImGui::BeginCombo("##otherEnbFsrVer", current.c_str())) {
+						for (const char* v : { "FSR 3", "FSR 4", "Auto" }) {
+							const std::string sv = v;
+							if (ImGui::Selectable(sv == "FSR 3" ? "FSR 3 (newest 3.x, fast)" : sv == "FSR 4" ? "FSR 4 (newest 4.x, best quality)" : "Auto", current == v)) {
+								Config::SetEnbUpscalerVersion(v);
+								Config::MarkDirty();
+							}
+						}
+						for (const auto& v : a_st.versions) {
+							if (ImGui::Selectable(v.c_str(), current == v)) {
+								Config::SetEnbUpscalerVersion(v);
+								Config::MarkDirty();
+							}
+						}
+						ImGui::EndCombo();
+					}
+
+					BoolRow("Native-resolution UI (ENB)", s.enbSharpUI, false,
+						"Draws HUD and menus at full display resolution on top of the upscaled world when rendering smaller.");
+					BoolRow("Texture sharpening (ENB)", s.enbTextureSharpening, false,
+						"Applies negative texture LOD bias so world textures stay crisp.");
+				}
 			}
 
 			if (ImGui::CollapsingHeader("Diagnostics")) {
@@ -1667,6 +1791,8 @@ namespace Menu
 						"'Replace swap chain' [restart] is required for FG. 'Other active limiters' warns if another mod/INI/driver is capping FPS.");
 					GuideEntry("Compatibility (Conflicting mods & GPU spoof)",
 						"Lists incompatible upscaler/FG plugins. 'Report GPU as NVIDIA' [restart] is an experimental spoof for DLSS-on-AMD translation layers only.");
+					GuideEntry("Other Profile (ENB / Non-ENB)",
+						"Pre-configures settings for whichever mode you are not currently running.");
 					GuideEntry("Diagnostics & Developer debugging",
 						"Detailed Status shows live pipeline info. Use 'Export diagnostics' for bug reports. "
 						"Developer debugging tools are strictly for bug hunting - leave at default.");
@@ -1761,7 +1887,7 @@ namespace Menu
 				}
 
 				const bool optiOk = (st.optiScalerState == Config::OptiScalerState::kOk);
-				const bool optiFg = optiOk && st.optiScalerRoles.find("+ FG") != std::string::npos;
+				const bool optiFg = st.optiScalerFgActive;
 				if (showUpscaler) {
 					if (s.upscaling.load()) {
 						const char* qName = (st.rw == st.dw && st.rh == st.dh) ? "Native AA" : QualityName(st.enb ? s.enbQuality.load() : s.quality.load());

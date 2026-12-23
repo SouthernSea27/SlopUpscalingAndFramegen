@@ -38,6 +38,7 @@ namespace OptiScalerBridge
 		Config::OptiScalerState g_state = Config::OptiScalerState::kNone;
 		std::string g_statusText = "off";
 		std::string g_rolesText;
+		bool g_iniFgActive = false;
 		std::string g_iniUpscaler = "auto";
 		std::string g_iniFgOutput = "auto";
 
@@ -264,6 +265,7 @@ namespace OptiScalerBridge
 			std::scoped_lock lock(st.mutex);
 			st.optiScalerLoaded = a_loaded;
 			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
+			st.optiScalerFgActive = a_loaded && (a_state == Config::OptiScalerState::kOk) && g_iniFgActive;
 			st.optiScalerState = a_state;
 			st.optiScalerStatus = a_text;
 			st.optiScalerRoles = a_loaded ? g_rolesText : std::string();
@@ -363,6 +365,7 @@ namespace OptiScalerBridge
 			g_iniFgOutput = fgOutput.empty() ? "auto" : fgOutput;
 			const bool fgOffByIni = (fgEnabled == "false" || fgEnabled == "0") ||
 			                        fgOutput.empty() || fgOutput == "auto" || fgOutput == "nofg" || fgOutput == "none";
+			g_iniFgActive = !fgOffByIni;
 			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
 			g_rolesText = fgOffByIni ? upLabel : std::format("{} + FG ({})", upLabel, g_iniFgOutput);
 

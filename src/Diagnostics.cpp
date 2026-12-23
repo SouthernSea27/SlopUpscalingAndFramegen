@@ -443,7 +443,7 @@ namespace Diagnostics
 		std::string upscaler, frameGen, fgState, gpu, optiRoles;
 		std::uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
 		double refresh = 60.0;
-		bool fgRunning = false, antiLag2 = false, optiLoaded = false, enbDetected = false;
+		bool fgRunning = false, antiLag2 = false, optiLoaded = false, optiFgActive = false, enbDetected = false;
 		Config::OptiScalerState optiState = Config::OptiScalerState::kNone;
 		{
 			auto& st = Config::GetStatus();
@@ -453,6 +453,7 @@ namespace Diagnostics
 			fgState = st.frameGenState;
 			gpu = st.gpuName;
 			optiLoaded = st.optiScalerLoaded;
+			optiFgActive = st.optiScalerFgActive;
 			optiState = st.optiScalerState;
 			optiRoles = st.optiScalerRoles;
 			enbDetected = st.enbDetected;
@@ -492,7 +493,7 @@ namespace Diagnostics
 		if (settings.overlayLows.load())
 			addRow("1% low", std::format("{:.1f} fps", s.lowFps));
 		const bool optiOk = (optiState == Config::OptiScalerState::kOk);
-		const bool optiFg = optiOk && optiRoles.find("+ FG") != std::string::npos;
+		const bool optiFg = optiFgActive;
 		if (settings.overlayUpscaler.load()) {
 			if (settings.upscaling.load()) {
 				const char* qName = (rw == dw && rh == dh) ? "Native AA" : QualityName(enbDetected ? settings.enbQuality.load() : settings.quality.load());

@@ -343,6 +343,9 @@ namespace Config
 	{
 		static std::mutex saveMutex;
 		std::scoped_lock lock(saveMutex);
+		// Clear dirty before reading settings so an edit during Save() isn't lost, and a
+		// locked/read-only file never triggers an infinite 250 ms retry loop.
+		dirty.exchange(false);
 		auto& s = Get();
 
 		// Re-clamp in case the menu wrote something out of range.
@@ -467,8 +470,6 @@ namespace Config
 		if (s.lowerResolutionWithEnb.load())
 			o << "\n; Legacy option (preserved because enabled).\n[Upscaling]\nLowerResolutionWithENB=true\n";
 
-		// Clear dirty before writing so a locked/read-only file never triggers an infinite 250 ms retry loop.
-		dirty = false;
 		const std::string content = o.str();
 
 		std::error_code ec;
