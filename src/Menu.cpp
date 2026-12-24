@@ -466,90 +466,6 @@ namespace Menu
 			const float em = ImGui::GetFontSize();
 			const int refreshVrr = a_st.refresh > 1.0 ? std::max(30, static_cast<int>(a_st.refresh) - 3) : 0;
 
-			// ---- Quick Presets strip ----------------------------------------------------------
-			const auto curKind = a_st.enb ? std::min(s.enbUpscalerBackend.load(), 1u) : std::min(s.upscalerBackend.load(), 2u);
-			const std::uint32_t curQ = a_st.enb ? (s.renderSmallerWithEnb.load() ? std::clamp(s.enbQuality.load(), 1u, 4u) : 0u)
-			                                    : std::min(s.quality.load(), 4u);
-			const std::uint32_t autoKind = (!a_st.enb && NvidiaUsable(a_st)) ? 2u : 0u;
-			const bool fgWanted = a_st.proxyActive && !a_st.optiScalerLoaded;
-			const bool isAuto = s.upscaling.load() && curKind == autoKind && curQ == 1u &&
-			                    (!fgWanted || s.frameGeneration.load()) &&
-			                    (refreshVrr == 0 || s.fpsCap.load() == static_cast<std::uint32_t>(refreshVrr));
-			const bool isMaxQual = s.upscaling.load() && curQ == 0u;
-			const bool isBalanced = s.upscaling.load() && curQ == 2u;
-			const bool isMaxFps = s.upscaling.load() && curQ == 3u;
-
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted("Presets:");
-			auto presetBtn = [&](const char* a_label, bool a_active, const char* a_tip) -> bool {
-				ImGui::SameLine();
-				if (a_active)
-					ImGui::PushStyleColor(ImGuiCol_Button, *ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-				const bool clicked = ImGui::Button(a_label);
-				if (a_active)
-					ImGui::PopStyleColor();
-				Tip(a_tip);
-				return clicked;
-			};
-			if (presetBtn("Auto", isAuto, a_st.enb
-				? "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap. (ENB: requires restart)"
-				: "Best upscaler for your GPU, Quality (67%), FG on, and VRR cap.")) {
-				s.upscaling = true;
-				if (a_st.enb) {
-					s.enbUpscalerBackend = 0;
-					s.enbQuality = 1;
-					s.renderSmallerWithEnb = true;
-					s.enbSharpness = 0.50f;
-				} else {
-					s.upscalerBackend = autoKind;
-					s.quality = 1;
-					s.sharpness = 0.50f;
-				}
-				if (a_st.proxyActive && !a_st.optiScalerLoaded)
-					s.frameGeneration = true;
-				if (refreshVrr > 0)
-					s.fpsCap = static_cast<std::uint32_t>(refreshVrr);
-				Config::MarkDirty();
-			}
-			if (presetBtn("Max Quality", isMaxQual, a_st.enb
-				? "Native 100% anti-aliasing with mild sharpening. (ENB: requires restart)"
-				: "Native 100% anti-aliasing with mild sharpening.")) {
-				s.upscaling = true;
-				if (a_st.enb) {
-					s.renderSmallerWithEnb = false;
-					s.enbSharpness = 0.35f;
-				} else {
-					s.quality = 0;
-					s.sharpness = 0.35f;
-				}
-				Config::MarkDirty();
-			}
-			if (presetBtn("Balanced", isBalanced, a_st.enb
-				? "Balanced (59%) render scale for a mix of clarity and FPS. (ENB: requires restart)"
-				: "Balanced (59%) render scale for a mix of clarity and FPS.")) {
-				s.upscaling = true;
-				if (a_st.enb) {
-					s.enbQuality = 2;
-					s.renderSmallerWithEnb = true;
-				} else {
-					s.quality = 2;
-				}
-				Config::MarkDirty();
-			}
-			if (presetBtn("Max FPS", isMaxFps, a_st.enb
-				? "Performance (50%) render scale for highest FPS. (ENB: requires restart)"
-				: "Performance (50%) render scale for highest FPS.")) {
-				s.upscaling = true;
-				if (a_st.enb) {
-					s.enbQuality = 3;
-					s.renderSmallerWithEnb = true;
-				} else {
-					s.quality = 3;
-				}
-				Config::MarkDirty();
-			}
-			ImGui::Spacing();
-
 			// ---- 1. Upscaler ------------------------------------------------------------------
 			UiRow("Upscaler");
 			if (a_st.enb) {
@@ -823,88 +739,9 @@ namespace Menu
 		{
 			auto& s = Config::Get();
 
-			struct OverlayToggleSet
-			{
-				bool version, realFps, shownFps, frameTime, lows, graph, upscaler, frameGen, latency, gpu, vram, cpu, ram, gpuTime;
-				bool operator==(const OverlayToggleSet&) const = default;
-			};
-			constexpr OverlayToggleSet kMinimal{ false, true, true, false, true, false, false, false, false, false, false, false, false, false };
-			constexpr OverlayToggleSet kStandard{ false, true, true, false, true, true, true, true, false, false, false, false, false, false };
-			constexpr OverlayToggleSet kFull{ true, true, true, true, true, true, true, true, true, true, true, true, true, true };
-
-			auto readSet = [&]() -> OverlayToggleSet {
-				return {
-					s.overlayVersion.load(), s.overlayRealFps.load(), s.overlayShownFps.load(),
-					s.overlayFrameTime.load(), s.overlayLows.load(), s.overlayGraph.load(),
-					s.overlayUpscaler.load(), s.overlayFrameGen.load(), s.overlayLatency.load(),
-					s.overlayGpu.load(), s.overlayVram.load(), s.overlayCpu.load(),
-					s.overlayRam.load(), s.overlayGpuTime.load()
-				};
-			};
-			auto writeSet = [&](const OverlayToggleSet& t) {
-				s.overlayVersion = t.version;
-				s.overlayRealFps = t.realFps;
-				s.overlayShownFps = t.shownFps;
-				s.overlayFrameTime = t.frameTime;
-				s.overlayLows = t.lows;
-				s.overlayGraph = t.graph;
-				s.overlayUpscaler = t.upscaler;
-				s.overlayFrameGen = t.frameGen;
-				s.overlayLatency = t.latency;
-				s.overlayGpu = t.gpu;
-				s.overlayVram = t.vram;
-				s.overlayCpu = t.cpu;
-				s.overlayRam = t.ram;
-				s.overlayGpuTime = t.gpuTime;
-				Config::MarkDirty();
-			};
-
-			static bool customOverlayOpen = false;
-			static std::optional<OverlayToggleSet> savedCustom;
-
-			const OverlayToggleSet cur = readSet();
-			int presetIdx = 4;  // Custom
-			if (!s.showOverlay.load())
-				presetIdx = 0;
-			else if (!customOverlayOpen) {
-				if (cur == kMinimal)
-					presetIdx = 1;
-				else if (cur == kStandard)
-					presetIdx = 2;
-				else if (cur == kFull)
-					presetIdx = 3;
-			}
-			const bool isCustom = (presetIdx == 4);
-
-			static const char* const kOverlayNames[] = { "Off", "Minimal", "Standard", "Full", "Custom" };
 			ImGui::SeparatorText("Performance Overlay");
-			UiRow("Overlay");
-			if (ImGui::BeginCombo("##overlayPreset", kOverlayNames[presetIdx])) {
-				for (int i = 0; i < 5; ++i) {
-					if (ImGui::Selectable(kOverlayNames[i], i == presetIdx)) {
-						if (i == 0) {
-							customOverlayOpen = false;
-							s.showOverlay = false;
-							Config::MarkDirty();
-						} else if (i == 4) {
-							customOverlayOpen = true;
-							if (savedCustom)
-								writeSet(*savedCustom);
-							s.showOverlay = true;
-							Config::MarkDirty();
-						} else {
-							if (cur != kMinimal && cur != kStandard && cur != kFull)
-								savedCustom = cur;
-							customOverlayOpen = false;
-							writeSet(i == 1 ? kMinimal : (i == 2 ? kStandard : kFull));
-							s.showOverlay = true;
-							Config::MarkDirty();
-						}
-					}
-				}
-				ImGui::EndCombo();
-			}
-			Tip("Minimal = FPS + 1% low; Standard = + graph, upscaler & FG; Full = all 14 metrics; Custom = pick individually.");
+			BoolRow("Show performance overlay", s.showOverlay, false,
+				"Displays a compact live stats widget in the corner of the screen.");
 
 			UiRow("Position");
 			static const char* const kCorners[] = { "Top left", "Top right", "Bottom left", "Bottom right" };
@@ -922,36 +759,32 @@ namespace Menu
 				Config::MarkDirty();
 			}
 
-			if (isCustom) {
-				ImGui::Spacing();
-				ImGui::TextUnformatted("Displayed metrics:");
-				if (ImGui::BeginTable("overlayItems", 2, ImGuiTableFlags_SizingStretchProp)) {
-					auto item = [&](const char* a_label, std::atomic<bool>& a_value) {
-						ImGui::TableNextColumn();
-						bool v = a_value.load();
-						if (ImGui::Checkbox(a_label, &v)) {
-							a_value = v;
-							customOverlayOpen = true;
-							savedCustom = readSet();
-							Config::MarkDirty();
-						}
-					};
-					item("Version header", s.overlayVersion);
-					item("Real FPS", s.overlayRealFps);
-					item("Shown FPS (with generated)", s.overlayShownFps);
-					item("Frame time (ms)", s.overlayFrameTime);
-					item("1% low FPS", s.overlayLows);
-					item("Frame-time graph", s.overlayGraph);
-					item("Upscaler + resolution", s.overlayUpscaler);
-					item("Frame generator + state", s.overlayFrameGen);
-					item("Low latency mode", s.overlayLatency);
-					item("GPU name", s.overlayGpu);
-					item("VRAM usage", s.overlayVram);
-					item("CPU usage (system + game)", s.overlayCpu);
-					item("RAM usage (game + system)", s.overlayRam);
-					item("GPU time (AA / FG)", s.overlayGpuTime);
-					ImGui::EndTable();
-				}
+			ImGui::Spacing();
+			ImGui::TextUnformatted("Displayed metrics:");
+			if (ImGui::BeginTable("overlayItems", 2, ImGuiTableFlags_SizingStretchProp)) {
+				auto item = [](const char* a_label, std::atomic<bool>& a_value) {
+					ImGui::TableNextColumn();
+					bool v = a_value.load();
+					if (ImGui::Checkbox(a_label, &v)) {
+						a_value = v;
+						Config::MarkDirty();
+					}
+				};
+				item("Version header", s.overlayVersion);
+				item("Real FPS", s.overlayRealFps);
+				item("Shown FPS (with generated)", s.overlayShownFps);
+				item("Frame time (ms)", s.overlayFrameTime);
+				item("1% low FPS", s.overlayLows);
+				item("Frame-time graph", s.overlayGraph);
+				item("Upscaler + resolution", s.overlayUpscaler);
+				item("Frame generator + state", s.overlayFrameGen);
+				item("Low latency mode", s.overlayLatency);
+				item("GPU name", s.overlayGpu);
+				item("VRAM usage", s.overlayVram);
+				item("CPU usage (system + game)", s.overlayCpu);
+				item("RAM usage (game + system)", s.overlayRam);
+				item("GPU time (AA / FG)", s.overlayGpuTime);
+				ImGui::EndTable();
 			}
 
 			ImGui::Spacing();
@@ -1742,7 +1575,6 @@ namespace Menu
 				ImGui::Spacing();
 
 				if (ImGui::CollapsingHeader("Quick Start (Recommended Settings)", ImGuiTreeNodeFlags_DefaultOpen)) {
-					ImGui::BulletText("General: Pick a Quick Preset (Auto, Max Quality, Balanced, Max FPS) or tune the 5 rows below.");
 					ImGui::BulletText("Non-ENB: Pick AMD FSR (or DLSS on NVIDIA RTX, XeSS on any GPU), Quality (67%%) or Native AA (100%%), Sharpness 0.50-0.65.");
 					ImGui::BulletText("ENB: Leave Quality on Native (100%%) for crisp anti-aliasing, or pick Quality (67%%) for a big FPS boost.");
 					ImGui::BulletText("Frame Generation: AMD FSR FG works on every GPU (2x). RTX 40/50 users can pick DLSS-G.");
@@ -1774,9 +1606,8 @@ namespace Menu
 				}
 
 				if (ImGui::CollapsingHeader("Overlay & Hotkeys")) {
-					GuideEntry("Overlay presets (Off / Minimal / Standard / Full / Custom)",
-						"Minimal shows Real/Shown FPS and 1% low. Standard adds the frame-time graph, upscaler, and FG state. Full shows all 14 metrics. "
-						"Pick Custom to toggle individual metrics.");
+					GuideEntry("Show performance overlay & Displayed metrics",
+						"Toggle the corner HUD widget on/off and check individual metrics to choose exactly what appears in the widget.");
 					GuideEntry("Real FPS vs Shown FPS",
 						"Real FPS is how many frames Skyrim actually renders per second. Shown FPS includes generated frames (e.g. 68 real -> 136 shown at 2x).");
 					GuideEntry("Frame time (ms) & 1% low FPS",
