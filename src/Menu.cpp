@@ -384,6 +384,16 @@ namespace Menu
 			Tip(std::format("1% low: {:.1f} FPS\nGPU: {} ({:.0f} Hz)\nSlop Upscaling and Framegen {}",
 				diag.lowFps, a_st.gpu, a_st.refresh, Config::kVersion).c_str());
 
+			if (ImGui::SmallButton("Save"))
+				Config::Save();
+			ImGui::SameLine();
+			if (Config::saveFailed.load())
+				ImGui::TextColored(kRed, "Save failed");
+			else if (Config::dirty.load())
+				ImGui::TextColored(kYellow, "Unsaved (auto-saves shortly)");
+			else
+				ImGui::TextColored(kGrey, "Saved");
+
 			if (!a_st.error.empty())
 				ImGui::TextColored(kRed, "%s", a_st.error.c_str());
 
