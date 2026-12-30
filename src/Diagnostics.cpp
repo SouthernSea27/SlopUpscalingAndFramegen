@@ -417,25 +417,6 @@ namespace Diagnostics
 
 	namespace
 	{
-		const char* QualityName(std::uint32_t a_quality)
-		{
-			static const char* const kNames[] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Perf." };
-			return kNames[std::min<std::uint32_t>(a_quality, 4)];
-		}
-
-		std::string FormatQualityLabel(std::uint32_t a_quality, std::uint32_t a_rw, std::uint32_t a_rh, std::uint32_t a_dw, std::uint32_t a_dh)
-		{
-			if (a_dw == 0 || a_rw == 0)
-				return QualityName(a_quality);
-			const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_rw) / static_cast<double>(a_dw)));
-			const auto presetPct = static_cast<int>(std::lround(100.0 * static_cast<double>(Config::QualityRatio(a_quality))));
-			if (std::abs(actualPct - presetPct) >= 2)
-				return std::format("{} ({}%)", QualityName(a_quality), actualPct);
-			if (a_rw == a_dw && a_rh == a_dh)
-				return "Native AA";
-			return QualityName(a_quality);
-		}
-
 		void Tint(Overlay::Line& a_line, float r, float g, float b)
 		{
 			a_line.color[0] = r;
@@ -456,7 +437,7 @@ namespace Diagnostics
 		std::string upscaler, frameGen, fgState, gpu, optiRoles;
 		std::uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
 		double refresh = 60.0;
-		bool fgRunning = false, antiLag2 = false, optiLoaded = false, optiFgActive = false, enbDetected = false;
+		bool fgRunning = false, antiLag2 = false, optiLoaded = false, optiFgActive = false, optiRatioOverride = false, enbDetected = false;
 		Config::OptiScalerState optiState = Config::OptiScalerState::kNone;
 		{
 			auto& st = Config::GetStatus();
@@ -467,6 +448,7 @@ namespace Diagnostics
 			gpu = st.gpuName;
 			optiLoaded = st.optiScalerLoaded;
 			optiFgActive = st.optiScalerFgActive;
+			optiRatioOverride = st.optiScalerRatioOverrideActive;
 			optiState = st.optiScalerState;
 			optiRoles = st.optiScalerRoles;
 			enbDetected = st.enbDetected;
@@ -509,7 +491,8 @@ namespace Diagnostics
 		const bool optiFg = optiFgActive;
 		if (settings.overlayUpscaler.load()) {
 			if (settings.upscaling.load()) {
-				const std::string qLabel = FormatQualityLabel(enbDetected ? settings.enbQuality.load() : settings.quality.load(), rw, rh, dw, dh);
+				const std::string qLabel = Config::FormatQualityLabel(enbDetected ? settings.enbQuality.load() : settings.quality.load(),
+					rw, rh, dw, dh, optiRatioOverride);
 				Tint(add(std::format("{} {} {}x{}>{}x{}", optiOk ? "OptiScaler" : upscaler.c_str(), qLabel, rw, rh, dw, dh)), 0.85f, 0.85f, 0.85f);
 			} else {
 				Tint(add("Upscaling off (game TAA)"), 0.85f, 0.85f, 0.85f);

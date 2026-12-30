@@ -3,15 +3,18 @@
 // Shared contract between the render core (Core*, Upscaler*, SwapChain*) and the UI layer
 // (Config.cpp, Hotkeys.cpp, Menu.cpp).
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <string>
 #include <vector>
 
 namespace Config
 {
-	inline constexpr const char* kVersion = "2.0.87";
+	inline constexpr const char* kVersion = FSR4_VERSION_STRING;
 
 	// Two-key combination. Codes are SKSE/Skyrim input ids:
 	//   keyboard   = DirectInput scan code (0x01..0xFF)
@@ -129,6 +132,7 @@ namespace Config
 		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
 		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
 		bool optiScalerFgActive = false;                        // true when OptiScaler is kOk and owns FG output
+		bool optiScalerRatioOverrideActive = false;             // true only when active render scale came from OptiScaler's ratio query
 		OptiScalerState optiScalerState = OptiScalerState::kNone;
 		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
 		std::string optiScalerRoles;                            // e.g. "Upscaling (fsr31) + FG (fsrfg)" for HUD widget
@@ -159,6 +163,24 @@ namespace Config
 		case 4: return 1.0f / 3.0f;
 		default: return 1.0f / 1.5f;
 		}
+	}
+
+	inline const char* QualityName(std::uint32_t a_quality)
+	{
+		static const char* const kNames[] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Perf." };
+		return kNames[std::min<std::uint32_t>(a_quality, 4)];
+	}
+
+	inline std::string FormatQualityLabel(std::uint32_t a_quality, std::uint32_t a_rw, std::uint32_t a_rh,
+		std::uint32_t a_dw, std::uint32_t a_dh, bool a_optiScalerRatioOverride)
+	{
+		if (a_dw > 0 && a_rw > 0 && a_rw == a_dw && a_rh == a_dh)
+			return "Native AA";
+		if (a_optiScalerRatioOverride && a_dw > 0 && a_rw > 0) {
+			const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_rw) / static_cast<double>(a_dw)));
+			return std::format("{} ({}%)", QualityName(a_quality), actualPct);
+		}
+		return QualityName(a_quality);
 	}
 
 	// Values of the settings that only apply at startup, captured at plugin load (restart detection).

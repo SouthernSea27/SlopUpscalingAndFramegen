@@ -145,6 +145,7 @@ float main(VSOut i) : SV_TARGET
 		bool upscalingAtStartup = true;  // engine resolution hooks installed (always, so upscaling can be switched on live)
 		bool* fxaaFlag = nullptr;         // engine FXAA switch: off while FSR runs, the game's own value otherwise
 		bool originalFxaa = false;
+		bool optiScalerRatioOverrideActive = false;
 
 		void SetError(const std::string& a_message)
 		{
@@ -159,8 +160,9 @@ float main(VSOut i) : SV_TARGET
 		// When OptiScaler is active with FSR as Slop's upscaler input, query OptiScaler's
 		// effective upscale ratio via ffxQuery about twice a second (or on quality change)
 		// so OptiScaler's "Upscale Ratio Override" sliders take effect live without restart.
-		float EffectiveRenderScale(std::uint32_t a_quality)
+		float EffectiveRenderScale(std::uint32_t a_quality, bool& a_overrideActive)
 		{
+			a_overrideActive = false;
 			const float fallback = RatioFor(a_quality);
 			if (!OptiScalerBridge::IsActive() || !backend || backendKind != 0u)
 				return fallback;
@@ -175,7 +177,11 @@ float main(VSOut i) : SV_TARGET
 				const float upscaleRatio = backend->QueryUpscaleRatio(a_quality);
 				cachedScale = (upscaleRatio >= 1.0f) ? std::min(1.0f, 1.0f / upscaleRatio) : 0.0f;
 			}
-			return cachedScale > 0.0f ? cachedScale : fallback;
+			if (cachedScale > 0.0f) {
+				a_overrideActive = std::fabs(cachedScale - fallback) > 0.005f;
+				return cachedScale;
+			}
+			return fallback;
 		}
 
 		float Halton(std::int32_t a_index, std::int32_t a_base)
@@ -941,6 +947,7 @@ float main(VSOut i) : SV_TARGET
 			status.renderHeight = renderHeight;
 			status.displayWidth = static_cast<std::uint32_t>(Game::ScreenWidth() * SwapChain::PresentScaleFactor() + 0.5f);
 			status.displayHeight = static_cast<std::uint32_t>(Game::ScreenHeight() * SwapChain::PresentScaleFactor() + 0.5f);
+			status.optiScalerRatioOverrideActive = optiScalerRatioOverrideActive;
 		}
 
 		void CaptureCamera()
@@ -1009,6 +1016,7 @@ float main(VSOut i) : SV_TARGET
 				engineScaleX = Game::ProjectionPosScaleX();
 				engineScaleY = Game::ProjectionPosScaleY();
 
+				optiScalerRatioOverrideActive = false;
 				if (frameActive) {
 					// ENB composites assuming a full-size scene; a lower render resolution ends up in the top-left corner.
 					static const bool enb = [] {
@@ -1016,7 +1024,7 @@ float main(VSOut i) : SV_TARGET
 						std::scoped_lock lock(st.mutex);
 						return st.enbDetected;
 					}();
-					const float ratio = (enb && !settings.lowerResolutionWithEnb.load()) ? 1.0f : EffectiveRenderScale(settings.quality.load());
+					const float ratio = (enb && !settings.lowerResolutionWithEnb.load()) ? 1.0f : EffectiveRenderScale(settings.quality.load(), optiScalerRatioOverrideActive);
 					renderWidth = std::max(1u, static_cast<std::uint32_t>(screenW * ratio));
 					renderHeight = std::max(1u, static_cast<std::uint32_t>(screenH * ratio));
 					const float scaleX = static_cast<float>(renderWidth) / static_cast<float>(screenW);

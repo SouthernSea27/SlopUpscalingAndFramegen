@@ -83,31 +83,12 @@ namespace Menu
 			return ImGuiTabItemFlags_None;
 		}
 
-		const char* QualityName(std::uint32_t a_quality)
-		{
-			static const char* const kNames[] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Perf." };
-			return kNames[std::min<std::uint32_t>(a_quality, 4)];
-		}
-
-		std::string FormatQualityLabel(std::uint32_t a_quality, std::uint32_t a_rw, std::uint32_t a_rh, std::uint32_t a_dw, std::uint32_t a_dh)
-		{
-			if (a_dw == 0 || a_rw == 0)
-				return QualityName(a_quality);
-			const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_rw) / static_cast<double>(a_dw)));
-			const auto presetPct = static_cast<int>(std::lround(100.0 * static_cast<double>(Config::QualityRatio(a_quality))));
-			if (std::abs(actualPct - presetPct) >= 2)
-				return std::format("{} ({}%)", QualityName(a_quality), actualPct);
-			if (a_rw == a_dw && a_rh == a_dh)
-				return "Native AA";
-			return QualityName(a_quality);
-		}
-
 		// Snapshot of the status, so the mutex is not held across ImGui calls.
 		struct StatusCopy
 		{
 			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus, optiScalerRoles;
 			std::vector<std::string> versions;
-			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, optiScalerFgActive = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, optiScalerFgActive = false, optiScalerRatioOverrideActive = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
@@ -136,6 +117,7 @@ namespace Menu
 			c.optiScalerLoaded = st.optiScalerLoaded;
 			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
 			c.optiScalerFgActive = st.optiScalerFgActive;
+			c.optiScalerRatioOverrideActive = st.optiScalerRatioOverrideActive;
 			c.optiScalerState = st.optiScalerState;
 			c.optiScalerStatus = st.optiScalerStatus;
 			c.optiScalerRoles = st.optiScalerRoles;
@@ -580,11 +562,9 @@ namespace Menu
 					Config::MarkDirty();
 				}
 				Tip("Native AA (100%) is sharpest; Quality (67%) gives the best FPS/clarity balance.");
-				if (a_st.dw > 0 && a_st.rw > 0) {
+				if (upEnabled && a_st.optiScalerRatioOverrideActive && a_st.dw > 0 && a_st.rw > 0) {
 					const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_st.rw) / static_cast<double>(a_st.dw)));
-					const auto presetPct = static_cast<int>(std::lround(100.0 * static_cast<double>(Config::QualityRatio(static_cast<std::uint32_t>(q)))));
-					if (std::abs(actualPct - presetPct) >= 2)
-						SubNote(std::format("Active render scale: {}% ({}x{} - overridden by OptiScaler)", actualPct, a_st.rw, a_st.rh).c_str());
+					SubNote(std::format("Active render scale: {}% ({}x{} - overridden by OptiScaler)", actualPct, a_st.rw, a_st.rh).c_str());
 				}
 			}
 
@@ -1753,7 +1733,8 @@ namespace Menu
 				const bool optiFg = st.optiScalerFgActive;
 				if (showUpscaler) {
 					if (s.upscaling.load()) {
-						const std::string qLabel = FormatQualityLabel(st.enb ? s.enbQuality.load() : s.quality.load(), st.rw, st.rh, st.dw, st.dh);
+						const std::string qLabel = Config::FormatQualityLabel(st.enb ? s.enbQuality.load() : s.quality.load(),
+							st.rw, st.rh, st.dw, st.dh, st.optiScalerRatioOverrideActive);
 						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "%s %s %ux%u>%ux%u",
 							optiOk ? "OptiScaler" : st.upscalerProvider.c_str(), qLabel.c_str(), st.rw, st.rh, st.dw, st.dh);
 					} else {

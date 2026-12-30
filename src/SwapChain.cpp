@@ -1138,8 +1138,49 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			logger::info("[Scale] Native-resolution UI hooks {}", nui.hooked ? "installed (waiting for ENB's UI texture)" : "FAILED");
 		}
 
+		bool StretchFallbackToFull(ID3D11DeviceContext* a_ctx)
+		{
+			if (!EnsureSharpUiResources())
+				return false;
+			const bool wasInside = nui.inside;
+			nui.inside = true;
+			bool ok = false;
+			{
+				Interop::StateBackup backup(a_ctx);
+				a_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+				ok = StretchToFull(a_ctx);
+				if (ok)
+					a_ctx->CopyResource(fullScene.tex11.get(), full.tex11.get());
+			}
+			nui.inside = wasInside;
+			presentHistoryValid = false;
+			return ok;
+		}
+
+		void CompositeNativeUiLayer(ID3D11DeviceContext* a_ctx)
+		{
+			const bool wasInside = nui.inside;
+			nui.inside = true;
+			{
+				Interop::StateBackup backup(a_ctx);
+				ID3D11ShaderResourceView* srvs[] = { nui.layerSrv.get() };
+				ID3D11UnorderedAccessView* uavs[] = { full.uav.get() };
+				a_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+				a_ctx->CSSetShader(nui.composeCS.get(), nullptr, 0);
+				a_ctx->CSSetShaderResources(0, 1, srvs);
+				a_ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+				a_ctx->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+				ID3D11ShaderResourceView* nullSrv[1]{};
+				ID3D11UnorderedAccessView* nullUav[1]{};
+				a_ctx->CSSetShaderResources(0, 1, nullSrv);
+				a_ctx->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+			}
+			nui.inside = wasInside;
+		}
+
 		// Present: FSR upscales the UI-free frame into 'full', 'fullScene' keeps it for frame generation,
-		// then the UI layer goes on top. Returns false to fall back to the whole-frame path.
+		// then the UI layer goes on top. Falls back to stretching the scene if the upscaler is unavailable
+		// or fails to dispatch so the native-res UI layer is still composited on top.
 		bool PresentNativeUi()
 		{
 			if (nui.drawn && nui.preUpscaled) {
@@ -1147,34 +1188,25 @@ float PS(float4 pos : SV_Position) : SV_Depth
 					CompositeLate();  // lay anything drawn into backBuffer after CloseUiWindow (ENB's editor) over 'full'
 				return true;  // 'full' holds scene + UI, 'fullScene' the UI-free scene
 			}
-			if (!nui.drawn || !nui.layer || !EnsurePresentUpscaler() || !EnsureSharpUiResources())
+			if (!nui.drawn || !nui.layer || !EnsureSharpUiResources())
 				return false;
 			auto* ctx = Interop::Context11();
-			const float zero[4]{};
-			ctx->ClearUnorderedAccessViewFloat(uiMask.uav.get(), zero);  // no UI in the frame: nothing reactive
+			bool ok = false;
+			if (EnsurePresentUpscaler()) {
+				const float zero[4]{};
+				ctx->ClearUnorderedAccessViewFloat(uiMask.uav.get(), zero);  // no UI in the frame: nothing reactive
 
-			Interop::D3D11ToD3D12();
-			auto* list = Interop::BeginCommandList(Interop::kScopeUpscale);
-			const bool ok = RecordPresentUpscale(list, full.res12.get(), false);
-			Interop::ExecuteCommandList();
-			Interop::D3D12ToD3D11();
-			if (!ok)
-				return false;
-			ctx->CopyResource(fullScene.tex11.get(), full.tex11.get());
-			{
-				Interop::StateBackup backup(ctx);
-				ID3D11ShaderResourceView* srvs[] = { nui.layerSrv.get() };
-				ID3D11UnorderedAccessView* uavs[] = { full.uav.get() };
-				ctx->OMSetRenderTargets(0, nullptr, nullptr);
-				ctx->CSSetShader(nui.composeCS.get(), nullptr, 0);
-				ctx->CSSetShaderResources(0, 1, srvs);
-				ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-				ctx->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
-				ID3D11ShaderResourceView* nullSrv[1]{};
-				ID3D11UnorderedAccessView* nullUav[1]{};
-				ctx->CSSetShaderResources(0, 1, nullSrv);
-				ctx->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+				Interop::D3D11ToD3D12();
+				auto* list = Interop::BeginCommandList(Interop::kScopeUpscale);
+				ok = RecordPresentUpscale(list, full.res12.get(), false);
+				Interop::ExecuteCommandList();
+				Interop::D3D12ToD3D11();
+				if (ok)
+					ctx->CopyResource(fullScene.tex11.get(), full.tex11.get());
 			}
+			if (!ok && !StretchFallbackToFull(ctx))
+				return false;
+			CompositeNativeUiLayer(ctx);
 			FSR4_TRACE_ONCE("[Scale] Native UI: UI-free frame upscaled, UI layer composited at display size");
 			return true;
 		}
@@ -2206,21 +2238,20 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		bool fullFrame = sharpUi || nativeUi;  // 'full' holds the finished display-size frame
 		// Main menu / loading screens without the native UI pass: no motion vectors, so a clean
 		// resample beats FSR reset every frame.
-		if (!fullFrame && scale.on && (Game::MenuScene() || !inputs.valid) && EnsureSharpUiResources()) {
-			auto* ctx = Interop::Context11();
-			bool ok = false;
-			nui.inside = true;
-			{
-				Interop::StateBackup backup(ctx);
-				ctx->OMSetRenderTargets(0, nullptr, nullptr);
-				ok = StretchToFull(ctx);
-				if (ok)
-					ctx->CopyResource(fullScene.tex11.get(), full.tex11.get());
-			}
-			nui.inside = false;
-			presentHistoryValid = false;
-			fullFrame = ok;
+		if (!fullFrame && scale.on && (Game::MenuScene() || !inputs.valid)) {
+			fullFrame = StretchFallbackToFull(Interop::Context11());
 			FSR4_TRACE_ONCE("[Scale] Menu / loading screen: resampled to display size (no FSR without motion vectors)");
+		}
+		// Recreate presentUpscaler before D3D11->D3D12 sync; if FSR failed to load in render-smaller mode
+		// (e.g. deferred Ffx::Load() failure under OptiScaler), stretch the small frame to display size on D3D11
+		// (and composite the native-res UI layer if present) so the image fills the screen instead of sitting in a corner.
+		if (!fullFrame && scale.on && !EnsurePresentUpscaler()) {
+			auto* ctx = Interop::Context11();
+			if (StretchFallbackToFull(ctx)) {
+				if (nui.drawn && nui.layer && NativeUiWanted())
+					CompositeNativeUiLayer(ctx);
+				fullFrame = true;
+			}
 		}
 		// Guard against Native-UI hooks intercepting the overlay's OMSetRenderTargets call.
 		const bool wasInside = nui.inside;
@@ -2232,19 +2263,6 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		nui.inside = wasInside;
 		RunProbe(fullFrame);
 
-		// Recreate presentUpscaler before D3D11->D3D12 sync; if FSR failed to load in render-smaller mode
-		// (e.g. deferred Ffx::Load() failure under OptiScaler), stretch the small frame to display size on D3D11
-		// so the image fills the screen instead of sitting in a corner.
-		bool stretchedFallback = false;
-		if (!fullFrame && scale.on) {
-			if (!EnsurePresentUpscaler() && EnsureSharpUiResources()) {
-				auto* ctx = Interop::Context11();
-				Interop::StateBackup backup(ctx);
-				ctx->OMSetRenderTargets(0, nullptr, nullptr);
-				stretchedFallback = StretchToFull(ctx);
-			}
-		}
-
 		// D3D11 must finish writing the back buffer / HUD-less / inputs before D3D12 reads them.
 		Interop::D3D11ToD3D12();
 		step("D3D11 -> D3D12 sync");
@@ -2254,7 +2272,7 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		auto* real = buffers[index].get();
 		auto* fake = backBuffer.res12.get();
 
-		if (fullFrame || stretchedFallback) {
+		if (fullFrame) {
 			// Scene already upscaled (or stretched fallback when FSR is unavailable); copy display-size buffer.
 			auto* src = full.res12.get();
 			Interop::Transition(list, src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -2295,10 +2313,10 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			}
 			for (auto* r : reads)
 				Interop::Transition(list, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-			Interop::Transition(list, scaled.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			Interop::Transition(list, real, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
 			probeFinalValid = false;
 			if (upscaled) {
+				Interop::Transition(list, scaled.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				Interop::Transition(list, real, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
 				list->CopyResource(real, scaled.get());
 				if (probe.load() && probeFinal) {
 					auto* pf = probeFinal.res12.get();
@@ -2307,16 +2325,35 @@ float PS(float4 pos : SV_Position) : SV_Depth
 					Interop::Transition(list, pf, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 					probeFinalValid = true;
 				}
+				Interop::Transition(list, scaled.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+				Interop::Transition(list, real, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 			} else {
-				// No FSR: copy the small frame into the corner rather than show garbage.
-				D3D12_TEXTURE_COPY_LOCATION dst{ real, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
-				D3D12_TEXTURE_COPY_LOCATION src{ fake, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
-				Interop::Transition(list, fake, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-				list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-				Interop::Transition(list, fake, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+				// Per-frame FSR dispatch failed: route to the guarded stretch (+ native UI) fallback on D3D11.
+				Interop::Transition(list, scaled.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				Interop::ExecuteCommandList();
+				Interop::D3D12ToD3D11();
+				auto* ctx = Interop::Context11();
+				const bool stretched = StretchFallbackToFull(ctx);
+				if (stretched && nui.drawn && nui.layer && NativeUiWanted())
+					CompositeNativeUiLayer(ctx);
+				Interop::D3D11ToD3D12();
+				list = Interop::BeginCommandList(Interop::kScopeFrameGen);
+				Interop::Transition(list, real, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+				if (stretched) {
+					auto* src = full.res12.get();
+					Interop::Transition(list, src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+					list->CopyResource(real, src);
+					Interop::Transition(list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+					fullFrame = true;
+				} else {
+					D3D12_TEXTURE_COPY_LOCATION dst{ real, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+					D3D12_TEXTURE_COPY_LOCATION src{ fake, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+					Interop::Transition(list, fake, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+					list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+					Interop::Transition(list, fake, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+				}
+				Interop::Transition(list, real, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 			}
-			Interop::Transition(list, scaled.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-			Interop::Transition(list, real, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 		} else {
 			Interop::Transition(list, fake, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			Interop::Transition(list, real, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);

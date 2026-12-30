@@ -22,6 +22,9 @@ if exist "%SRC%" (echo %SRC% already exists - bump VERSION & echo exists %VER%> 
 if not exist "%DIST%\SKSE\Plugins\FSR4Standalone.dll" (echo Missing %DIST%\SKSE\Plugins\FSR4Standalone.dll & echo nodll %VER%> package.status & exit /b 1)
 if not exist "%DIST%\SKSE\Plugins\FSR4Standalone.pdb" (echo Missing %DIST%\SKSE\Plugins\FSR4Standalone.pdb & echo nopdb %VER%> package.status & exit /b 1)
 
+powershell -NoProfile -Command "$v='%VER%'.Trim(); $dll='%DIST%\SKSE\Plugins\FSR4Standalone.dll'; $vi=(Get-Item $dll).VersionInfo; $fv=if($vi.FileVersion){$vi.FileVersion.Trim()}else{''}; $pv=if($vi.ProductVersion){$vi.ProductVersion.Trim()}else{''}; if($fv -ne $v -or $pv -ne $v){ Write-Error \"DLL version mismatch: FileVersion='$fv' ProductVersion='$pv' expected '$v'\"; exit 1 }; Write-Host \"Verified DLL version: $fv\""
+if errorlevel 1 (echo vermismatch %VER%> package.status & exit /b 1)
+
 set "MOD_TMP=%MOD%.tmp"
 set "PDB_TMP=%PDB%.tmp"
 set "SRC_TMP=%SRC%.tmp"
