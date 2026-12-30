@@ -156,6 +156,28 @@ float main(VSOut i) : SV_TARGET
 
 		float RatioFor(std::uint32_t a_quality) { return Config::QualityRatio(a_quality); }
 
+		// When OptiScaler is active with FSR as Slop's upscaler input, query OptiScaler's
+		// effective upscale ratio via ffxQuery about twice a second (or on quality change)
+		// so OptiScaler's "Upscale Ratio Override" sliders take effect live without restart.
+		float EffectiveRenderScale(std::uint32_t a_quality)
+		{
+			const float fallback = RatioFor(a_quality);
+			if (!OptiScalerBridge::IsActive() || !backend || backendKind != 0u)
+				return fallback;
+
+			static std::uint32_t cachedQuality = UINT32_MAX;
+			static float cachedScale = 0.0f;
+			static auto lastQuery = std::chrono::steady_clock::time_point{};
+			const auto now = std::chrono::steady_clock::now();
+			if (cachedQuality != a_quality || (now - lastQuery) >= std::chrono::milliseconds(500)) {
+				cachedQuality = a_quality;
+				lastQuery = now;
+				const float upscaleRatio = backend->QueryUpscaleRatio(a_quality);
+				cachedScale = (upscaleRatio >= 1.0f) ? std::min(1.0f, 1.0f / upscaleRatio) : 0.0f;
+			}
+			return cachedScale > 0.0f ? cachedScale : fallback;
+		}
+
 		float Halton(std::int32_t a_index, std::int32_t a_base)
 		{
 			float f = 1.0f, result = 0.0f;
@@ -994,7 +1016,7 @@ float main(VSOut i) : SV_TARGET
 						std::scoped_lock lock(st.mutex);
 						return st.enbDetected;
 					}();
-					const float ratio = (enb && !settings.lowerResolutionWithEnb.load()) ? 1.0f : RatioFor(settings.quality.load());
+					const float ratio = (enb && !settings.lowerResolutionWithEnb.load()) ? 1.0f : EffectiveRenderScale(settings.quality.load());
 					renderWidth = std::max(1u, static_cast<std::uint32_t>(screenW * ratio));
 					renderHeight = std::max(1u, static_cast<std::uint32_t>(screenH * ratio));
 					const float scaleX = static_cast<float>(renderWidth) / static_cast<float>(screenW);

@@ -106,6 +106,20 @@ namespace Backends
 
 			std::string ProviderName() const override { return provider; }
 
+			float QueryUpscaleRatio(std::uint32_t a_quality) override
+			{
+				if (!context)
+					return 0.0f;
+				ffxQueryDescUpscaleGetUpscaleRatioFromQualityMode q{};
+				q.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETUPSCALERATIOFROMQUALITYMODE;
+				q.qualityMode = std::min<std::uint32_t>(a_quality, 4u);
+				float ratio = 0.0f;
+				q.pOutUpscaleRatio = &ratio;
+				if (ffxQuery(&context, &q.header) == FFX_API_RETURN_OK && ratio >= 1.0f)
+					return ratio;
+				return 0.0f;
+			}
+
 			~FsrUpscaler() override { Destroy(); }
 
 		private:

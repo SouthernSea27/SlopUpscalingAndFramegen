@@ -260,9 +260,31 @@ namespace
 			enb = st.enbDetected;
 		}
 		const auto quality = s.enbQuality.load();  // ENB profile render size
-		if (!a_desc || !enb || !s.renderSmallerWithEnb.load() || quality == 0 || !a_desc->Windowed || !Ffx::IsLoaded() || !Ffx::HasFrameGeneration() || !s.replaceSwapChain.load() || !Diagnostics::FrameGenConflict().empty()) {
-			if (a_desc && enb && s.renderSmallerWithEnb.load())
-				logger::info("[Scale] Render smaller not used (Native AA preset, exclusive fullscreen, swap chain replacement off, FG conflict, or FSR/FG missing)");
+		const bool optiWillActivate = OptiScalerBridge::WillActivate();
+		bool ffxAvailable = false;
+		if (optiWillActivate) {
+			std::error_code ec;
+			const std::wstring dir(Ffx::kDir);
+			ffxAvailable = std::filesystem::exists(dir + L"amd_fidelityfx_loader_dx12.dll", ec) &&
+			               std::filesystem::exists(dir + L"amd_fidelityfx_upscaler_dx12.dll", ec);
+		} else {
+			ffxAvailable = Ffx::IsLoaded() && Ffx::HasFrameGeneration();
+		}
+		if (!a_desc || !enb || !s.renderSmallerWithEnb.load() || quality == 0 || !a_desc->Windowed || !ffxAvailable || !s.replaceSwapChain.load() || !Diagnostics::FrameGenConflict().empty()) {
+			if (a_desc && enb && s.renderSmallerWithEnb.load()) {
+				const char* reason = "unknown";
+				if (quality == 0)
+					reason = "Native AA preset";
+				else if (!a_desc->Windowed)
+					reason = "exclusive fullscreen";
+				else if (!s.replaceSwapChain.load())
+					reason = "swap chain replacement off";
+				else if (!Diagnostics::FrameGenConflict().empty())
+					reason = "FG conflict";
+				else if (!ffxAvailable)
+					reason = optiWillActivate ? "FSR DLLs missing in OptiScaler mode" : "FSR/FG not loaded";
+				logger::info("[Scale] Render smaller not used ({})", reason);
+			}
 			return gameImportTarget(a_adapter, a_driverType, a_software, a_flags, a_levels, a_levelCount, a_sdkVersion, a_desc, a_swapChain, a_device, a_level, a_context);
 		}
 

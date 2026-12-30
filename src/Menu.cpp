@@ -89,6 +89,19 @@ namespace Menu
 			return kNames[std::min<std::uint32_t>(a_quality, 4)];
 		}
 
+		std::string FormatQualityLabel(std::uint32_t a_quality, std::uint32_t a_rw, std::uint32_t a_rh, std::uint32_t a_dw, std::uint32_t a_dh)
+		{
+			if (a_dw == 0 || a_rw == 0)
+				return QualityName(a_quality);
+			const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_rw) / static_cast<double>(a_dw)));
+			const auto presetPct = static_cast<int>(std::lround(100.0 * static_cast<double>(Config::QualityRatio(a_quality))));
+			if (std::abs(actualPct - presetPct) >= 2)
+				return std::format("{} ({}%)", QualityName(a_quality), actualPct);
+			if (a_rw == a_dw && a_rh == a_dh)
+				return "Native AA";
+			return QualityName(a_quality);
+		}
+
 		// Snapshot of the status, so the mutex is not held across ImGui calls.
 		struct StatusCopy
 		{
@@ -567,6 +580,12 @@ namespace Menu
 					Config::MarkDirty();
 				}
 				Tip("Native AA (100%) is sharpest; Quality (67%) gives the best FPS/clarity balance.");
+				if (a_st.dw > 0 && a_st.rw > 0) {
+					const auto actualPct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_st.rw) / static_cast<double>(a_st.dw)));
+					const auto presetPct = static_cast<int>(std::lround(100.0 * static_cast<double>(Config::QualityRatio(static_cast<std::uint32_t>(q)))));
+					if (std::abs(actualPct - presetPct) >= 2)
+						SubNote(std::format("Active render scale: {}% ({}x{} - overridden by OptiScaler)", actualPct, a_st.rw, a_st.rh).c_str());
+				}
 			}
 
 			// ---- 3. Sharpness -----------------------------------------------------------------
@@ -1449,7 +1468,7 @@ namespace Menu
 						drawKey("Upscalers", "Dx12Upscaler", "Output Upscaler", "DX12 upscaler backend (fsr31 also handles FSR 4; auto = xess).");
 						drawKey("FSR", "Fsr4Update", "FSR 4 Upgrade", "Updates FSR 3.X to FSR 4 (auto = true on RDNA2/3/4).");
 						drawKey("FSR", "UpscalerIndex", "FSR Backend Version", "0 = FSR 4.0.2, 1 = FSR 3.1.5, 2 = FSR 2.3.4 (auto depends on GPU).");
-						drawKey("FSR", "Fsr4Preset", "FSR 4 Quality Preset", "Internal FSR 4 preset (0 = Native AA .. 5 = Ultra Perf; auto = game default).");
+						drawKey("FSR", "Fsr4Preset", "FSR 4 Model", "Picks FSR 4's internal model. Does not change render resolution - use Quality in the General tab for that. auto = matches the current resolution.");
 
 						ImGui::SeparatorText("Sharpness & RCAS");
 						drawKey("Sharpness", "OverrideSharpness", "Override Sharpness", "Overrides the game's sharpness parameter with the fixed value below.");
@@ -1496,7 +1515,7 @@ namespace Menu
 							ImGui::TableSetColumnIndex(1);
 							ImGui::SeparatorText("Frame Gen Stability");
 							drawKey("FrameGen", "FTInput", "Frame Time Input", "Frametime source for pacing (0 = FG input, 1 = Present interval, 2 = Zero/XeFG).");
-							drawKey("FSRFG", "AllowAsync", "Async Compute FG", "Keep false in Skyrim; enables async FSR 3.1 frame generation.");
+							drawKey("FSRFG", "AllowAsync", "Async Compute FG", "Enables async FSR 3.1 frame generation. Worth trying both ways depending on your GPU.");
 							drawKey("FSRFG", "FramePacingTuning", "Frame Pacing Tuning", "Keep false in Skyrim; enables custom frame pace tuning.");
 							drawKey("FSRFG", "DisableFlipMetering", "Disable Flip Metering", "Disables AMD hardware flip metering requested by the FSR FG swapchain.");
 							drawKey("OptiFG", "HUDFix", "OptiFG HUD Fix", "Enables HUDFix HUD-less tracking (might cause crashes, especially with Async).");
@@ -1734,9 +1753,9 @@ namespace Menu
 				const bool optiFg = st.optiScalerFgActive;
 				if (showUpscaler) {
 					if (s.upscaling.load()) {
-						const char* qName = (st.rw == st.dw && st.rh == st.dh) ? "Native AA" : QualityName(st.enb ? s.enbQuality.load() : s.quality.load());
+						const std::string qLabel = FormatQualityLabel(st.enb ? s.enbQuality.load() : s.quality.load(), st.rw, st.rh, st.dw, st.dh);
 						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "%s %s %ux%u>%ux%u",
-							optiOk ? "OptiScaler" : st.upscalerProvider.c_str(), qName, st.rw, st.rh, st.dw, st.dh);
+							optiOk ? "OptiScaler" : st.upscalerProvider.c_str(), qLabel.c_str(), st.rw, st.rh, st.dw, st.dh);
 					} else {
 						ImGui::TextColored(ImVec4{ 0.85f, 0.85f, 0.85f, 1.0f }, "Upscaling off (game TAA)");
 					}

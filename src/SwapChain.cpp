@@ -279,10 +279,10 @@ void main(uint3 id : SV_DispatchThreadID)
 				presentUpscalerKind = wanted;
 				if (!presentUpscaler) {
 					presentUpscalerFailed = true;
-					logger::error("[Scale] Upscaler could not be created for the ENB upscale; the image will stay small");
+					logger::error("[Scale] Upscaler could not be created for the ENB upscale; falling back to stretched presentation");
 					auto& status = Config::GetStatus();
 					std::scoped_lock lock(status.mutex);
-					status.lastError = "Render smaller: upscaler unavailable (see log)";
+					status.lastError = "Render smaller: upscaler unavailable (stretching frame; see log)";
 				} else {
 					auto& status = Config::GetStatus();
 					std::scoped_lock lock(status.mutex);
@@ -2232,21 +2232,30 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		nui.inside = wasInside;
 		RunProbe(fullFrame);
 
+		// Recreate presentUpscaler before D3D11->D3D12 sync; if FSR failed to load in render-smaller mode
+		// (e.g. deferred Ffx::Load() failure under OptiScaler), stretch the small frame to display size on D3D11
+		// so the image fills the screen instead of sitting in a corner.
+		bool stretchedFallback = false;
+		if (!fullFrame && scale.on) {
+			if (!EnsurePresentUpscaler() && EnsureSharpUiResources()) {
+				auto* ctx = Interop::Context11();
+				Interop::StateBackup backup(ctx);
+				ctx->OMSetRenderTargets(0, nullptr, nullptr);
+				stretchedFallback = StretchToFull(ctx);
+			}
+		}
+
 		// D3D11 must finish writing the back buffer / HUD-less / inputs before D3D12 reads them.
 		Interop::D3D11ToD3D12();
 		step("D3D11 -> D3D12 sync");
-
-		// Recreate presentUpscaler before opening the command list if FSR version changed live.
-		if (!fullFrame && scale.on)
-			EnsurePresentUpscaler();
 
 		auto* list = Interop::BeginCommandList(Interop::kScopeFrameGen);
 		const UINT index = swapChain->GetCurrentBackBufferIndex();
 		auto* real = buffers[index].get();
 		auto* fake = backBuffer.res12.get();
 
-		if (fullFrame) {
-			// Scene already upscaled; the UI is already at full size.
+		if (fullFrame || stretchedFallback) {
+			// Scene already upscaled (or stretched fallback when FSR is unavailable); copy display-size buffer.
 			auto* src = full.res12.get();
 			Interop::Transition(list, src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			Interop::Transition(list, real, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);

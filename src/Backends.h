@@ -86,6 +86,9 @@ namespace Backends
 		virtual bool Dispatch(const UpscaleParams& a_params) = 0;
 		// Human-readable active provider, e.g. "FSR 4.1.2", "XeSS 3.0.0", "DLSS 310.4".
 		virtual std::string ProviderName() const = 0;
+		// Optional: query display/render upscale ratio (e.g. 1.5 for 67%) for Slop quality 0..4.
+		// Returns 0.0f when unsupported or unavailable.
+		virtual float QueryUpscaleRatio(std::uint32_t /*a_quality*/) { return 0.0f; }
 	};
 
 	struct FrameGenParams

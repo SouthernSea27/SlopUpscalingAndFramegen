@@ -402,7 +402,6 @@ namespace OptiScalerIni
 		SetValue("FrameGen", "Enabled", "true");
 		SetValue("FrameGen", "FGInput", "fsrfg");
 		SetValue("FrameGen", "FGOutput", "fsrfg");
-		SetValue("FSRFG", "AllowAsync", "false");
 		SetValue("FSRFG", "FramePacingTuning", "false");
 		SetValue("FSR", "FsrAgilitySDKUpgrade", "false");
 		SetValue("Menu", "OverlayMenu", "true");

@@ -69,7 +69,7 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
   - `[Menu] OverlayMenu=true` + `[Hotfix] ManualInputPolling=true` (keeps OptiScaler FG active while avoiding `WndProc` crashes with other SKSE ImGui mods)
   - `[Upscalers] Dx12Upscaler=fsr31` (or `xess`/`dlss` if those DLLs are supplied)
   - `[FrameGen] Enabled=true`, `FGInput=fsrfg`, `FGOutput=fsrfg` (the plugin auto-selects FFX FG + real HUD-less feed when `FGInput=fsrfg` to prevent UI shaking, or plain passthrough when `FGInput=upscaler`; `FGInput=fsrfg` needs an `FGOutput`, e.g. `fsrfg`)
-  - `[FSRFG] AllowAsync=false`, `FramePacingTuning=false` (smoother frame pacing)
+  - `[FSRFG] FramePacingTuning=false` (smoother frame pacing; `[FSRFG] AllowAsync` is left to your choice — worth trying both `true` and `false` depending on your GPU)
 - The **OptiScaler** tab in SKSE Menu Framework lets you edit every section/key in `Data\OptiScaler\OptiScaler.ini` in-place (preserving comments, creating a one-time `.bak` backup, with a search filter and single-key hotkey picker), and the performance overlay shows what OptiScaler is actively handling (e.g. `OptiScaler: Upscaling (fsr31) + FG (fsrfg)`).
 - Enable **OptiScaler** in the in-game menu (or `[OptiScaler] Enabled=true` in `FSR4Standalone.ini`) and restart Skyrim.
 - The plugin's upscaler setting selects OptiScaler's **input**; choose the **output** upscaler and FG inside OptiScaler (`Insert`, configurable via `ShortcutKey` in `OptiScaler.ini`).
