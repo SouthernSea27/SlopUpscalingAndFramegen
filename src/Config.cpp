@@ -261,6 +261,115 @@ namespace Config
 			return !in.bad();
 		}
 
+		bool ValidateIniBytes(const std::string& a_bytes, std::string& a_reason, bool* a_freshInstall = nullptr)
+		{
+			if (a_freshInstall)
+				*a_freshInstall = false;
+
+			if (a_bytes.empty()) {
+				a_reason = "file is empty";
+				return false;
+			}
+			if (a_bytes.find('\0') != std::string::npos) {
+				a_reason = "file contains binary/NUL data";
+				return false;
+			}
+
+			std::string_view view(a_bytes);
+			if (view.size() >= 3 &&
+				static_cast<unsigned char>(view[0]) == 0xEF &&
+				static_cast<unsigned char>(view[1]) == 0xBB &&
+				static_cast<unsigned char>(view[2]) == 0xBF) {
+				view.remove_prefix(3);
+			}
+
+			bool hasUpscalingEnabled = false;
+			bool hasFrameGenEnabled = false;
+			bool hasOverlayEnabled = false;
+			bool hasHotkeysToggleOverlay = false;
+
+			std::istringstream in{ std::string(view) };
+			std::string section;
+			std::string line;
+			std::size_t lineNo = 0;
+			while (std::getline(in, line)) {
+				++lineNo;
+				if (const auto semi = line.find(';'); semi != std::string::npos) {
+					line.erase(semi);
+				}
+				line = Trim(line);
+				if (line.empty() || line[0] == '#') {
+					continue;
+				}
+				if (line.front() == '[') {
+					if (line.back() != ']') {
+						a_reason = std::format("malformed or truncated section header on line {}", lineNo);
+						return false;
+					}
+					const auto secName = Trim(line.substr(1, line.size() - 2));
+					if (secName.empty()) {
+						a_reason = std::format("empty section header on line {}", lineNo);
+						return false;
+					}
+					section = Lower(secName);
+					continue;
+				}
+				const auto eq = line.find('=');
+				if (eq == std::string::npos) {
+					a_reason = std::format("malformed or truncated line {} (missing '=')", lineNo);
+					return false;
+				}
+				if (section.empty()) {
+					a_reason = std::format("key outside any section on line {}", lineNo);
+					return false;
+				}
+				const auto key = Lower(Trim(line.substr(0, eq)));
+				const auto val = Trim(line.substr(eq + 1));
+				if (key.empty()) {
+					a_reason = std::format("empty key name on line {}", lineNo);
+					return false;
+				}
+
+				if (section == "internal" && key == "freshinstall") {
+					if (a_freshInstall)
+						*a_freshInstall = ParseBool(val, false);
+					continue;
+				}
+
+				if (section == "upscaling" && key == "enabled" && !val.empty()) {
+					hasUpscalingEnabled = true;
+				} else if (section == "framegeneration" && key == "enabled" && !val.empty()) {
+					hasFrameGenEnabled = true;
+				} else if (section == "overlay" && key == "enabled" && !val.empty()) {
+					hasOverlayEnabled = true;
+				} else if (section == "hotkeys" && key == "toggleoverlay" && !val.empty() && val.back() != ',') {
+					hasHotkeysToggleOverlay = true;
+				}
+			}
+
+			if (!hasUpscalingEnabled || !hasFrameGenEnabled || !hasOverlayEnabled || !hasHotkeysToggleOverlay) {
+				std::string missing;
+				const auto addMissing = [&](const char* a_name) {
+					if (!missing.empty())
+						missing += ", ";
+					missing += a_name;
+				};
+				if (!hasUpscalingEnabled)
+					addMissing("[Upscaling] Enabled");
+				if (!hasFrameGenEnabled)
+					addMissing("[FrameGeneration] Enabled");
+				if (!hasOverlayEnabled)
+					addMissing("[Overlay] Enabled");
+				if (!hasHotkeysToggleOverlay)
+					addMissing("[Hotkeys] ToggleOverlay");
+				a_reason = std::format("truncated or missing expected sections/keys ({})", missing);
+				return false;
+			}
+
+			a_reason.clear();
+			return true;
+		}
+
 		void RefreshBackupFromCurrentIni()
 		{
 			const auto backup = BackupIniPath();
@@ -268,8 +377,21 @@ namespace Config
 				return;
 
 			std::string iniBytes;
-			if (!ReadFileBytes(kIniPath, iniBytes))
+			if (!ReadFileBytes(kIniPath, iniBytes)) {
+				logger::warn("Config: skipping settings backup refresh ({} does not exist or could not be read)", kIniPath);
 				return;
+			}
+
+			std::string invalidReason;
+			bool hasFreshInstall = false;
+			if (!ValidateIniBytes(iniBytes, invalidReason, &hasFreshInstall)) {
+				logger::warn("Config: skipping settings backup refresh ({} is invalid: {}); keeping existing backup untouched", kIniPath, invalidReason);
+				return;
+			}
+			if (hasFreshInstall) {
+				logger::warn("Config: skipping settings backup refresh ({} contains FreshInstall marker); keeping existing backup untouched", kIniPath);
+				return;
+			}
 
 			std::error_code ec;
 			std::string backupBytes;
@@ -299,7 +421,17 @@ namespace Config
 				return false;
 
 			std::string section, line;
+			bool firstLine = true;
 			while (std::getline(in, line)) {
+				if (firstLine) {
+					firstLine = false;
+					if (line.size() >= 3 &&
+						static_cast<unsigned char>(line[0]) == 0xEF &&
+						static_cast<unsigned char>(line[1]) == 0xBB &&
+						static_cast<unsigned char>(line[2]) == 0xBF) {
+						line.erase(0, 3);
+					}
+				}
 				// Strip comments (';' anywhere, '#' at line start) and whitespace.
 				if (const auto semi = line.find(';'); semi != std::string::npos) {
 					line.erase(semi);
@@ -324,6 +456,44 @@ namespace Config
 				}
 				Apply(a_s, section, key, val);
 			}
+			return true;
+		}
+
+		bool TryRestoreFromBackup(Settings& a_s, const char* a_reason, bool* a_backupPresent = nullptr)
+		{
+			if (a_backupPresent)
+				*a_backupPresent = false;
+
+			const auto backup = BackupIniPath();
+			if (!backup)
+				return false;
+
+			std::error_code ec;
+			if (!std::filesystem::exists(*backup, ec))
+				return false;
+
+			if (a_backupPresent)
+				*a_backupPresent = true;
+
+			std::string backupBytes;
+			if (!ReadFileBytes(*backup, backupBytes)) {
+				logger::warn("Config: settings backup {} could not be read; cannot restore", backup->string());
+				return false;
+			}
+
+			std::string invalidReason;
+			if (!ValidateIniBytes(backupBytes, invalidReason)) {
+				logger::warn("Config: settings backup {} is invalid ({}); cannot restore", backup->string(), invalidReason);
+				return false;
+			}
+
+			if (!LoadFile(*backup, a_s, nullptr)) {
+				logger::warn("Config: failed to load settings backup {}", backup->string());
+				return false;
+			}
+
+			logger::info("Config: restored settings from {} ({})", backup->string(), a_reason);
+			SaveImpl(false);
 			return true;
 		}
 	}
@@ -384,21 +554,60 @@ namespace Config
 	void Load()
 	{
 		auto& s = Get();
+
+		std::string iniBytes;
+		if (!ReadFileBytes(kIniPath, iniBytes)) {
+			if (TryRestoreFromBackup(s, "missing or unreadable INI")) {
+				CaptureStartup();
+				return;
+			}
+			logger::info("Config: {} not found or unreadable and no valid backup exists, writing defaults", kIniPath);
+			SaveImpl(false);
+			CaptureStartup();
+			return;
+		}
+
+		std::string invalidReason;
+		if (!ValidateIniBytes(iniBytes, invalidReason)) {
+			logger::warn("Config: {} is invalid ({}); attempting restore from backup", kIniPath, invalidReason);
+			if (TryRestoreFromBackup(s, "invalid INI")) {
+				CaptureStartup();
+				return;
+			}
+			logger::warn("Config: no valid backup available to restore {}; writing defaults", kIniPath);
+			SaveImpl(false);
+			CaptureStartup();
+			return;
+		}
+
 		bool freshInstall = false;
 		if (!LoadFile(kIniPath, s, &freshInstall)) {
-			logger::info("Config: {} not found, writing defaults", kIniPath);
+			if (TryRestoreFromBackup(s, "unreadable INI")) {
+				CaptureStartup();
+				return;
+			}
+			logger::info("Config: {} could not be opened and no valid backup exists, writing defaults", kIniPath);
 			SaveImpl(false);
 			CaptureStartup();
 			return;
 		}
 
 		if (freshInstall) {
-			if (const auto backup = BackupIniPath(); backup) {
-				std::error_code ec;
-				if (std::filesystem::exists(*backup, ec) && LoadFile(*backup, s, nullptr)) {
-					logger::info("Config: restored settings from {} after mod update", backup->string());
-					SaveImpl(false);
+			bool backupPresent = false;
+			if (TryRestoreFromBackup(s, "mod update", &backupPresent)) {
+				logger::info("Config: loaded {}", kIniPath);
+				CaptureStartup();
+				return;
+			}
+			if (!backupPresent) {
+				logger::info("Config: fresh install with no backup; saving loaded settings to remove FreshInstall marker and creating initial backup");
+				SaveImpl(false);
+				if (!saveFailed.load()) {
+					RefreshBackupFromCurrentIni();
 				}
+			} else {
+				logger::warn("Config: fresh install with invalid existing backup; keeping loaded settings and leaving existing backup untouched");
+				SaveImpl(false);
 			}
 		} else {
 			RefreshBackupFromCurrentIni();

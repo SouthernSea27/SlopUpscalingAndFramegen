@@ -717,8 +717,19 @@ namespace Menu
 			{
 				const bool optiFgFromStartup = a_st.optiScalerRoles.find(" + FG (") != std::string::npos;
 				const bool optiOwnsFg = a_st.optiScalerLoaded && (!a_st.optiScalerFeedFsrFg || optiFgFromStartup);
+				const bool optiFromGameFolder =
+					a_st.optiScalerLoaded &&
+					LowerStr(a_st.optiScalerStatus).find("game folder") != std::string::npos;
 				if (optiOwnsFg) {
-					if (!OptiScalerIni::IsLoaded()) {
+					if (optiFromGameFolder) {
+						bool v = false;
+						ImGui::BeginDisabled();
+						ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v);
+						Hint("OptiScaler was loaded from the game folder. Change [FSRFG] AllowAsync in the game folder's OptiScaler.ini or via OptiScaler's own menu.");
+						RestartTag(true);
+						ImGui::EndDisabled();
+						SubNote("OptiScaler's INI is in the game folder - change Async compute there or via OptiScaler's own menu.");
+					} else if (!OptiScalerIni::IsLoaded()) {
 						bool v = false;
 						ImGui::BeginDisabled();
 						ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v);
@@ -2017,8 +2028,12 @@ namespace Menu
 		void __stdcall RenderSettings()
 		{
 			Touch();
-			EnsureOptiIniLoaded();
 			const auto st = CopyStatus();
+			const bool optiFromGameFolder =
+				st.optiScalerLoaded &&
+				LowerStr(st.optiScalerStatus).find("game folder") != std::string::npos;
+			if (!optiFromGameFolder)
+				EnsureOptiIniLoaded();
 			ScopedSlopDarkTheme theme;
 
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
