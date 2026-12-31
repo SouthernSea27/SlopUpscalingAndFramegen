@@ -21,6 +21,7 @@ namespace OptiScalerBridge
 		std::atomic<bool> g_checkedAtomic{ false };
 		std::atomic<bool> g_willActivateAtomic{ false };
 		std::atomic<bool> g_activeAtomic{ false };
+		std::atomic<bool> g_loadedFromGameFolderAtomic{ false };
 		std::atomic<bool> g_feedFsrFgAtomic{ false };
 		std::atomic<bool> g_iniAgilityUpgrade{ false };
 		bool g_checked = false;
@@ -265,6 +266,7 @@ namespace OptiScalerBridge
 			auto& st = Config::GetStatus();
 			std::scoped_lock lock(st.mutex);
 			st.optiScalerLoaded = a_loaded;
+			st.optiScalerFromGameFolder = a_loaded && g_loadedFromGameFolderAtomic.load(std::memory_order_relaxed);
 			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
 			st.optiScalerFgActive = a_loaded && (a_state == Config::OptiScalerState::kOk) && g_iniFgActive;
 			st.optiScalerState = a_state;
@@ -479,6 +481,7 @@ namespace OptiScalerBridge
 			const std::wstring iniPath = ExeDirectory() + L"OptiScaler.ini";
 			const bool feedFg = !g_proxySkipped && InspectOptiScalerIni(iniPath, false);
 			g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
+			g_loadedFromGameFolderAtomic.store(true, std::memory_order_relaxed);
 			g_active = true;
 			g_activeAtomic.store(true, std::memory_order_release);
 			const std::string msg = g_proxySkipped
@@ -491,6 +494,7 @@ namespace OptiScalerBridge
 
 		if (g_proxySkipped) {
 			g_active = false;
+			g_loadedFromGameFolderAtomic.store(false, std::memory_order_relaxed);
 			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("not loaded: {}", g_proxySkipReason);
 			PublishStatus(false, Config::OptiScalerState::kWarn, msg);
@@ -513,6 +517,7 @@ namespace OptiScalerBridge
 
 		if (!mod) {
 			g_active = false;
+			g_loadedFromGameFolderAtomic.store(false, std::memory_order_relaxed);
 			g_feedFsrFgAtomic.store(false, std::memory_order_relaxed);
 			g_activeAtomic.store(false, std::memory_order_release);
 			const std::string msg = std::format("{} found but failed to load (error {}) - running without it; swap chain replacement stays on until restart", g_candidateFilename, err);
@@ -522,6 +527,7 @@ namespace OptiScalerBridge
 		}
 
 		g_module = mod;
+		g_loadedFromGameFolderAtomic.store(false, std::memory_order_relaxed);
 		g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
 		g_active = true;
 		g_activeAtomic.store(true, std::memory_order_release);
@@ -534,6 +540,11 @@ namespace OptiScalerBridge
 	bool IsActive()
 	{
 		return g_activeAtomic.load(std::memory_order_acquire);
+	}
+
+	bool IsLoadedFromGameFolder()
+	{
+		return IsActive() && g_loadedFromGameFolderAtomic.load(std::memory_order_acquire);
 	}
 
 	bool ShouldFeedFsrFg()

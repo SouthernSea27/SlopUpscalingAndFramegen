@@ -106,142 +106,300 @@ namespace Config
 			return buf;
 		}
 
-		void Apply(Settings& s, const std::string& a_section, const std::string& a_key, const std::string& a_value)
+		bool Apply(Settings* a_s, const std::string& a_section, const std::string& a_key, const std::string& a_value)
 		{
 			const auto sec = Lower(a_section);
 			const auto key = Lower(a_key);
 
 			if (sec == "upscaling") {
 				if (key == "enabled") {
-					s.upscaling = ParseBool(a_value, s.upscaling);
-				} else if (key == "versionwithenb") {
-					std::lock_guard lock(g_versionMutex);
-					g_enbVersion = a_value.empty() ? "Auto" : std::string(a_value);
-				} else if (key == "rendersmallerwithenb") {
-					s.renderSmallerWithEnb = ParseBool(a_value, s.renderSmallerWithEnb);
-				} else if (key == "lowerresolutionwithenb") {
-					s.lowerResolutionWithEnb = ParseBool(a_value, s.lowerResolutionWithEnb);
-				} else if (key == "quality") {
-					s.quality = std::min<std::uint32_t>(ParseUInt(a_value, s.quality), 4);
-				} else if (key == "sharpness") {
-					s.sharpness = std::clamp(ParseFloat(a_value, s.sharpness), 0.0f, 1.0f);
-				} else if (key == "version") {
-					const auto v = Trim(a_value);
-					std::lock_guard lock(g_versionMutex);
-					s.upscalerVersion = v.empty() ? "Auto" : v;
-				} else if (key == "backend") {
-					s.upscalerBackend = std::min<std::uint32_t>(ParseUInt(a_value, s.upscalerBackend), 2);
-				} else if (key == "dlsspreset") {
-					s.dlssPreset = std::min<std::uint32_t>(ParseUInt(a_value, s.dlssPreset), 4);
+					if (a_s)
+						a_s->upscaling = ParseBool(a_value, a_s->upscaling);
+					return true;
+				}
+				if (key == "versionwithenb") {
+					if (a_s) {
+						std::lock_guard lock(g_versionMutex);
+						g_enbVersion = a_value.empty() ? "Auto" : std::string(a_value);
+					}
+					return true;
+				}
+				if (key == "rendersmallerwithenb") {
+					if (a_s)
+						a_s->renderSmallerWithEnb = ParseBool(a_value, a_s->renderSmallerWithEnb);
+					return true;
+				}
+				if (key == "lowerresolutionwithenb") {
+					if (a_s)
+						a_s->lowerResolutionWithEnb = ParseBool(a_value, a_s->lowerResolutionWithEnb);
+					return true;
+				}
+				if (key == "quality") {
+					if (a_s)
+						a_s->quality = std::min<std::uint32_t>(ParseUInt(a_value, a_s->quality), 4);
+					return true;
+				}
+				if (key == "sharpness") {
+					if (a_s)
+						a_s->sharpness = std::clamp(ParseFloat(a_value, a_s->sharpness), 0.0f, 1.0f);
+					return true;
+				}
+				if (key == "version") {
+					if (a_s) {
+						const auto v = Trim(a_value);
+						std::lock_guard lock(g_versionMutex);
+						a_s->upscalerVersion = v.empty() ? "Auto" : v;
+					}
+					return true;
+				}
+				if (key == "backend") {
+					if (a_s)
+						a_s->upscalerBackend = std::min<std::uint32_t>(ParseUInt(a_value, a_s->upscalerBackend), 2);
+					return true;
+				}
+				if (key == "dlsspreset") {
+					if (a_s)
+						a_s->dlssPreset = std::min<std::uint32_t>(ParseUInt(a_value, a_s->dlssPreset), 4);
+					return true;
 				}
 			} else if (sec == "neuralrendering") {
 				if (key == "enabled") {
-					s.neuralRendering = ParseBool(a_value, s.neuralRendering);
-				} else if (key == "intensity") {
-					s.neuralRenderingIntensity = std::clamp(ParseFloat(a_value, s.neuralRenderingIntensity), 0.0f, 1.0f);
+					if (a_s)
+						a_s->neuralRendering = ParseBool(a_value, a_s->neuralRendering);
+					return true;
+				}
+				if (key == "intensity") {
+					if (a_s)
+						a_s->neuralRenderingIntensity = std::clamp(ParseFloat(a_value, a_s->neuralRenderingIntensity), 0.0f, 1.0f);
+					return true;
 				}
 			} else if (sec == "enb") {
 				if (key == "backend") {
-					s.enbUpscalerBackend = std::min<std::uint32_t>(ParseUInt(a_value, s.enbUpscalerBackend), 1);
-				} else if (key == "rendersmaller") {
-					s.renderSmallerWithEnb = ParseBool(a_value, s.renderSmallerWithEnb);
-				} else if (key == "rendersize") {
-					s.enbQuality = std::min<std::uint32_t>(ParseUInt(a_value, s.enbQuality), 4);
-				} else if (key == "fsrversion") {
-					std::lock_guard lock(g_versionMutex);
-					g_enbVersion = a_value.empty() ? "Auto" : std::string(a_value);
-				} else if (key == "sharpness") {
-					s.enbSharpness = std::clamp(ParseFloat(a_value, s.enbSharpness), 0.0f, 1.0f);
-				} else if (key == "sharpui") {
-					s.enbSharpUI = ParseBool(a_value, s.enbSharpUI);
-				} else if (key == "texturesharpening") {
-					s.enbTextureSharpening = ParseBool(a_value, s.enbTextureSharpening);
+					if (a_s)
+						a_s->enbUpscalerBackend = std::min<std::uint32_t>(ParseUInt(a_value, a_s->enbUpscalerBackend), 1);
+					return true;
+				}
+				if (key == "rendersmaller") {
+					if (a_s)
+						a_s->renderSmallerWithEnb = ParseBool(a_value, a_s->renderSmallerWithEnb);
+					return true;
+				}
+				if (key == "rendersize") {
+					if (a_s)
+						a_s->enbQuality = std::min<std::uint32_t>(ParseUInt(a_value, a_s->enbQuality), 4);
+					return true;
+				}
+				if (key == "fsrversion") {
+					if (a_s) {
+						std::lock_guard lock(g_versionMutex);
+						g_enbVersion = a_value.empty() ? "Auto" : std::string(a_value);
+					}
+					return true;
+				}
+				if (key == "sharpness") {
+					if (a_s)
+						a_s->enbSharpness = std::clamp(ParseFloat(a_value, a_s->enbSharpness), 0.0f, 1.0f);
+					return true;
+				}
+				if (key == "sharpui") {
+					if (a_s)
+						a_s->enbSharpUI = ParseBool(a_value, a_s->enbSharpUI);
+					return true;
+				}
+				if (key == "texturesharpening") {
+					if (a_s)
+						a_s->enbTextureSharpening = ParseBool(a_value, a_s->enbTextureSharpening);
+					return true;
 				}
 			} else if (sec == "framerate") {
 				if (key == "cap") {
-					s.fpsCap = std::min<std::uint32_t>(ParseUInt(a_value, s.fpsCap), 1000);
-				} else if (key == "vsync") {
-					s.vsyncOverride = std::min<std::uint32_t>(ParseUInt(a_value, s.vsyncOverride), 2);
-				} else if (key == "forceoverridevsyncandcap") {
-					s.forceUnlockFramerate = ParseBool(a_value, s.forceUnlockFramerate);
+					if (a_s)
+						a_s->fpsCap = std::min<std::uint32_t>(ParseUInt(a_value, a_s->fpsCap), 1000);
+					return true;
+				}
+				if (key == "vsync") {
+					if (a_s)
+						a_s->vsyncOverride = std::min<std::uint32_t>(ParseUInt(a_value, a_s->vsyncOverride), 2);
+					return true;
+				}
+				if (key == "forceoverridevsyncandcap") {
+					if (a_s)
+						a_s->forceUnlockFramerate = ParseBool(a_value, a_s->forceUnlockFramerate);
+					return true;
 				}
 			} else if (sec == "gpu") {
 				if (key == "spoofnvidia") {
-					s.spoofNvidia = ParseBool(a_value, s.spoofNvidia);
+					if (a_s)
+						a_s->spoofNvidia = ParseBool(a_value, a_s->spoofNvidia);
+					return true;
 				}
 			} else if (sec == "optiscaler") {
 				if (key == "enabled") {
-					s.optiScaler = ParseBool(a_value, s.optiScaler);
+					if (a_s)
+						a_s->optiScaler = ParseBool(a_value, a_s->optiScaler);
+					return true;
 				}
 			} else if (sec == "framegeneration") {
 				if (key == "enabled") {
-					s.frameGeneration = ParseBool(a_value, s.frameGeneration);
-				} else if (key == "asynccompute") {
-					s.frameGenerationAsync = ParseBool(a_value, s.frameGenerationAsync);
-				} else if (key == "allowinmenus") {
-					s.frameGenerationInMenus = ParseBool(a_value, s.frameGenerationInMenus);
-				} else if (key == "allowinloadingscreens") {
-					s.frameGenerationInLoading = ParseBool(a_value, s.frameGenerationInLoading);
-				} else if (key == "replaceswapchain") {
-					s.replaceSwapChain = ParseBool(a_value, s.replaceSwapChain);
-				} else if (key == "framelimiter") {
-					s.frameLimiter = ParseBool(a_value, s.frameLimiter);
-				} else if (key == "allowbelow120hz") {
-					s.frameGenerationLowRefresh = ParseBool(a_value, s.frameGenerationLowRefresh);
-				} else if (key == "backend") {
-					s.frameGenBackend = std::min<std::uint32_t>(ParseUInt(a_value, s.frameGenBackend), 2);
-				} else if (key == "dlssgframes") {
-					s.dlssgGenerated = std::clamp<std::uint32_t>(ParseUInt(a_value, s.dlssgGenerated), 1, 9);
-				} else if (key == "lowlatency") {
-					s.reflexMode = std::min<std::uint32_t>(ParseUInt(a_value, s.reflexMode), 2);
+					if (a_s)
+						a_s->frameGeneration = ParseBool(a_value, a_s->frameGeneration);
+					return true;
+				}
+				if (key == "asynccompute") {
+					if (a_s)
+						a_s->frameGenerationAsync = ParseBool(a_value, a_s->frameGenerationAsync);
+					return true;
+				}
+				if (key == "allowinmenus") {
+					if (a_s)
+						a_s->frameGenerationInMenus = ParseBool(a_value, a_s->frameGenerationInMenus);
+					return true;
+				}
+				if (key == "allowinloadingscreens") {
+					if (a_s)
+						a_s->frameGenerationInLoading = ParseBool(a_value, a_s->frameGenerationInLoading);
+					return true;
+				}
+				if (key == "replaceswapchain") {
+					if (a_s)
+						a_s->replaceSwapChain = ParseBool(a_value, a_s->replaceSwapChain);
+					return true;
+				}
+				if (key == "framelimiter") {
+					if (a_s)
+						a_s->frameLimiter = ParseBool(a_value, a_s->frameLimiter);
+					return true;
+				}
+				if (key == "allowbelow120hz") {
+					if (a_s)
+						a_s->frameGenerationLowRefresh = ParseBool(a_value, a_s->frameGenerationLowRefresh);
+					return true;
+				}
+				if (key == "backend") {
+					if (a_s)
+						a_s->frameGenBackend = std::min<std::uint32_t>(ParseUInt(a_value, a_s->frameGenBackend), 2);
+					return true;
+				}
+				if (key == "dlssgframes") {
+					if (a_s)
+						a_s->dlssgGenerated = std::clamp<std::uint32_t>(ParseUInt(a_value, a_s->dlssgGenerated), 1, 9);
+					return true;
+				}
+				if (key == "lowlatency") {
+					if (a_s)
+						a_s->reflexMode = std::min<std::uint32_t>(ParseUInt(a_value, a_s->reflexMode), 2);
+					return true;
 				}
 			} else if (sec == "hotkeys") {
 				if (key == "toggleframegeneration") {
-					s.toggleFrameGeneration = ParseHotkey(a_value, s.toggleFrameGeneration);
-				} else if (key == "toggleupscaling") {
-					s.toggleUpscaling = ParseHotkey(a_value, s.toggleUpscaling);
-				} else if (key == "toggleoverlay") {
-					s.toggleOverlay = ParseHotkey(a_value, s.toggleOverlay);
+					if (a_s)
+						a_s->toggleFrameGeneration = ParseHotkey(a_value, a_s->toggleFrameGeneration);
+					return true;
+				}
+				if (key == "toggleupscaling") {
+					if (a_s)
+						a_s->toggleUpscaling = ParseHotkey(a_value, a_s->toggleUpscaling);
+					return true;
+				}
+				if (key == "toggleoverlay") {
+					if (a_s)
+						a_s->toggleOverlay = ParseHotkey(a_value, a_s->toggleOverlay);
+					return true;
 				}
 			} else if (sec == "overlay") {
 				if (key == "enabled") {
-					s.showOverlay = ParseBool(a_value, s.showOverlay);
-				} else if (key == "corner") {
-					s.overlayCorner = std::min<std::uint32_t>(ParseUInt(a_value, s.overlayCorner), 3);
-				} else if (key == "diagnosticslog") {
-					s.diagnosticsLog = ParseBool(a_value, s.diagnosticsLog);
-				} else if (key == "size") {
-					s.overlaySize = std::min<std::uint32_t>(ParseUInt(a_value, s.overlaySize), 2);
-				} else if (key == "showversion") {
-					s.overlayVersion = ParseBool(a_value, s.overlayVersion);
-				} else if (key == "showrealfps") {
-					s.overlayRealFps = ParseBool(a_value, s.overlayRealFps);
-				} else if (key == "showshownfps") {
-					s.overlayShownFps = ParseBool(a_value, s.overlayShownFps);
-				} else if (key == "showframetime") {
-					s.overlayFrameTime = ParseBool(a_value, s.overlayFrameTime);
-				} else if (key == "showlows") {
-					s.overlayLows = ParseBool(a_value, s.overlayLows);
-				} else if (key == "showgraph") {
-					s.overlayGraph = ParseBool(a_value, s.overlayGraph);
-				} else if (key == "showupscaler") {
-					s.overlayUpscaler = ParseBool(a_value, s.overlayUpscaler);
-				} else if (key == "showframegen") {
-					s.overlayFrameGen = ParseBool(a_value, s.overlayFrameGen);
-				} else if (key == "showlatency") {
-					s.overlayLatency = ParseBool(a_value, s.overlayLatency);
-				} else if (key == "showgpu") {
-					s.overlayGpu = ParseBool(a_value, s.overlayGpu);
-				} else if (key == "showvram") {
-					s.overlayVram = ParseBool(a_value, s.overlayVram);
-				} else if (key == "showcpu") {
-					s.overlayCpu = ParseBool(a_value, s.overlayCpu);
-				} else if (key == "showram") {
-					s.overlayRam = ParseBool(a_value, s.overlayRam);
-				} else if (key == "showgputime") {
-					s.overlayGpuTime = ParseBool(a_value, s.overlayGpuTime);
+					if (a_s)
+						a_s->showOverlay = ParseBool(a_value, a_s->showOverlay);
+					return true;
+				}
+				if (key == "corner") {
+					if (a_s)
+						a_s->overlayCorner = std::min<std::uint32_t>(ParseUInt(a_value, a_s->overlayCorner), 3);
+					return true;
+				}
+				if (key == "diagnosticslog") {
+					if (a_s)
+						a_s->diagnosticsLog = ParseBool(a_value, a_s->diagnosticsLog);
+					return true;
+				}
+				if (key == "size") {
+					if (a_s)
+						a_s->overlaySize = std::min<std::uint32_t>(ParseUInt(a_value, a_s->overlaySize), 2);
+					return true;
+				}
+				if (key == "showversion") {
+					if (a_s)
+						a_s->overlayVersion = ParseBool(a_value, a_s->overlayVersion);
+					return true;
+				}
+				if (key == "showrealfps") {
+					if (a_s)
+						a_s->overlayRealFps = ParseBool(a_value, a_s->overlayRealFps);
+					return true;
+				}
+				if (key == "showshownfps") {
+					if (a_s)
+						a_s->overlayShownFps = ParseBool(a_value, a_s->overlayShownFps);
+					return true;
+				}
+				if (key == "showframetime") {
+					if (a_s)
+						a_s->overlayFrameTime = ParseBool(a_value, a_s->overlayFrameTime);
+					return true;
+				}
+				if (key == "showlows") {
+					if (a_s)
+						a_s->overlayLows = ParseBool(a_value, a_s->overlayLows);
+					return true;
+				}
+				if (key == "showgraph") {
+					if (a_s)
+						a_s->overlayGraph = ParseBool(a_value, a_s->overlayGraph);
+					return true;
+				}
+				if (key == "showupscaler") {
+					if (a_s)
+						a_s->overlayUpscaler = ParseBool(a_value, a_s->overlayUpscaler);
+					return true;
+				}
+				if (key == "showframegen") {
+					if (a_s)
+						a_s->overlayFrameGen = ParseBool(a_value, a_s->overlayFrameGen);
+					return true;
+				}
+				if (key == "showlatency") {
+					if (a_s)
+						a_s->overlayLatency = ParseBool(a_value, a_s->overlayLatency);
+					return true;
+				}
+				if (key == "showgpu") {
+					if (a_s)
+						a_s->overlayGpu = ParseBool(a_value, a_s->overlayGpu);
+					return true;
+				}
+				if (key == "showvram") {
+					if (a_s)
+						a_s->overlayVram = ParseBool(a_value, a_s->overlayVram);
+					return true;
+				}
+				if (key == "showcpu") {
+					if (a_s)
+						a_s->overlayCpu = ParseBool(a_value, a_s->overlayCpu);
+					return true;
+				}
+				if (key == "showram") {
+					if (a_s)
+						a_s->overlayRam = ParseBool(a_value, a_s->overlayRam);
+					return true;
+				}
+				if (key == "showgputime") {
+					if (a_s)
+						a_s->overlayGpuTime = ParseBool(a_value, a_s->overlayGpuTime);
+					return true;
 				}
 			}
+
+			return false;
 		}
 
 		std::optional<std::filesystem::path> BackupIniPath()
@@ -250,6 +408,14 @@ namespace Config
 			if (!dir)
 				return std::nullopt;
 			return *dir / "FSR4Standalone_settings.ini";
+		}
+
+		std::optional<std::filesystem::path> CorruptIniPath()
+		{
+			auto dir = SKSE::log::log_directory();
+			if (!dir)
+				return std::nullopt;
+			return *dir / "FSR4Standalone_corrupt.ini";
 		}
 
 		bool ReadFileBytes(const std::filesystem::path& a_path, std::string& a_out)
@@ -261,18 +427,83 @@ namespace Config
 			return !in.bad();
 		}
 
-		bool ValidateIniBytes(const std::string& a_bytes, std::string& a_reason, bool* a_freshInstall = nullptr)
+		bool WriteFileAtomic(const std::filesystem::path& a_path, const std::string& a_content)
 		{
-			if (a_freshInstall)
-				*a_freshInstall = false;
+			std::error_code ec;
+			if (a_path.has_parent_path()) {
+				std::filesystem::create_directories(a_path.parent_path(), ec);
+			}
+
+			std::filesystem::path tmpPath = a_path;
+			tmpPath += L".tmp";
+
+			{
+				std::ofstream out(tmpPath, std::ios::trunc | std::ios::binary);
+				if (!out.is_open()) {
+					return false;
+				}
+				if (!a_content.empty()) {
+					out.write(a_content.data(), static_cast<std::streamsize>(a_content.size()));
+				}
+				out.flush();
+				if (!out.good()) {
+					out.close();
+					std::filesystem::remove(tmpPath, ec);
+					return false;
+				}
+			}
+
+			if (!MoveFileExW(tmpPath.c_str(), a_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+				if (!MoveFileExW(tmpPath.c_str(), a_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+					std::filesystem::remove(tmpPath, ec);
+					return false;
+				}
+			}
+			return true;
+		}
+
+		void QuarantineDamagedIni(const std::string& a_bytes)
+		{
+			const auto corrupt = CorruptIniPath();
+			if (!corrupt)
+				return;
+			if (WriteFileAtomic(*corrupt, a_bytes)) {
+				logger::warn("Config: quarantined damaged INI to {}", corrupt->string());
+			} else {
+				logger::warn("Config: failed to quarantine damaged INI to {}", corrupt->string());
+			}
+		}
+
+		struct ParseResult
+		{
+			bool damaged = false;
+			std::string damageReason;
+			bool freshInstall = false;
+			std::size_t recognizedKeys = 0;
+			std::vector<std::size_t> skippedLines;
+		};
+
+		ParseResult ParseIniBytes(const std::string& a_bytes, Settings* a_target)
+		{
+			ParseResult res;
 
 			if (a_bytes.empty()) {
-				a_reason = "file is empty";
-				return false;
+				res.damaged = true;
+				res.damageReason = "file is empty";
+				return res;
 			}
-			if (a_bytes.find('\0') != std::string::npos) {
-				a_reason = "file contains binary/NUL data";
-				return false;
+
+			for (const unsigned char c : a_bytes) {
+				if (c == 0x00) {
+					res.damaged = true;
+					res.damageReason = "file contains NUL byte";
+					return res;
+				}
+				if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F) {
+					res.damaged = true;
+					res.damageReason = "file contains non-text binary bytes";
+					return res;
+				}
 			}
 
 			std::string_view view(a_bytes);
@@ -283,10 +514,14 @@ namespace Config
 				view.remove_prefix(3);
 			}
 
-			bool hasUpscalingEnabled = false;
-			bool hasFrameGenEnabled = false;
-			bool hasOverlayEnabled = false;
-			bool hasHotkeysToggleOverlay = false;
+			const bool allWhitespace = std::ranges::all_of(view, [](unsigned char c) {
+				return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+			});
+			if (allWhitespace) {
+				res.damaged = true;
+				res.damageReason = "file is empty or whitespace-only";
+				return res;
+			}
 
 			std::istringstream in{ std::string(view) };
 			std::string section;
@@ -297,77 +532,71 @@ namespace Config
 				if (const auto semi = line.find(';'); semi != std::string::npos) {
 					line.erase(semi);
 				}
+				if (const auto slashes = line.find("//"); slashes != std::string::npos) {
+					line.erase(slashes);
+				}
 				line = Trim(line);
 				if (line.empty() || line[0] == '#') {
 					continue;
 				}
 				if (line.front() == '[') {
 					if (line.back() != ']') {
-						a_reason = std::format("malformed or truncated section header on line {}", lineNo);
-						return false;
+						res.skippedLines.push_back(lineNo);
+						continue;
 					}
 					const auto secName = Trim(line.substr(1, line.size() - 2));
 					if (secName.empty()) {
-						a_reason = std::format("empty section header on line {}", lineNo);
-						return false;
+						res.skippedLines.push_back(lineNo);
+						continue;
 					}
-					section = Lower(secName);
+					section = secName;
 					continue;
 				}
 				const auto eq = line.find('=');
-				if (eq == std::string::npos) {
-					a_reason = std::format("malformed or truncated line {} (missing '=')", lineNo);
-					return false;
-				}
-				if (section.empty()) {
-					a_reason = std::format("key outside any section on line {}", lineNo);
-					return false;
-				}
-				const auto key = Lower(Trim(line.substr(0, eq)));
-				const auto val = Trim(line.substr(eq + 1));
-				if (key.empty()) {
-					a_reason = std::format("empty key name on line {}", lineNo);
-					return false;
-				}
-
-				if (section == "internal" && key == "freshinstall") {
-					if (a_freshInstall)
-						*a_freshInstall = ParseBool(val, false);
+				if (eq == std::string::npos || section.empty()) {
+					res.skippedLines.push_back(lineNo);
 					continue;
 				}
-
-				if (section == "upscaling" && key == "enabled" && !val.empty()) {
-					hasUpscalingEnabled = true;
-				} else if (section == "framegeneration" && key == "enabled" && !val.empty()) {
-					hasFrameGenEnabled = true;
-				} else if (section == "overlay" && key == "enabled" && !val.empty()) {
-					hasOverlayEnabled = true;
-				} else if (section == "hotkeys" && key == "toggleoverlay" && !val.empty() && val.back() != ',') {
-					hasHotkeysToggleOverlay = true;
+				const auto key = Trim(line.substr(0, eq));
+				const auto val = Trim(line.substr(eq + 1));
+				if (key.empty() || val.empty()) {
+					res.skippedLines.push_back(lineNo);
+					continue;
+				}
+				if (Lower(section) == "internal" && Lower(key) == "freshinstall") {
+					res.freshInstall = ParseBool(val, false);
+					continue;
+				}
+				if (Apply(a_target, section, key, val)) {
+					++res.recognizedKeys;
+				} else {
+					res.skippedLines.push_back(lineNo);
 				}
 			}
 
-			if (!hasUpscalingEnabled || !hasFrameGenEnabled || !hasOverlayEnabled || !hasHotkeysToggleOverlay) {
-				std::string missing;
-				const auto addMissing = [&](const char* a_name) {
-					if (!missing.empty())
-						missing += ", ";
-					missing += a_name;
-				};
-				if (!hasUpscalingEnabled)
-					addMissing("[Upscaling] Enabled");
-				if (!hasFrameGenEnabled)
-					addMissing("[FrameGeneration] Enabled");
-				if (!hasOverlayEnabled)
-					addMissing("[Overlay] Enabled");
-				if (!hasHotkeysToggleOverlay)
-					addMissing("[Hotkeys] ToggleOverlay");
-				a_reason = std::format("truncated or missing expected sections/keys ({})", missing);
-				return false;
+			if (res.recognizedKeys == 0) {
+				res.damaged = true;
+				res.damageReason = "no recognized valid settings keys found";
 			}
+			return res;
+		}
 
-			a_reason.clear();
-			return true;
+		void LogSkippedLines(std::string_view a_source, const std::vector<std::size_t>& a_lines)
+		{
+			if (a_lines.empty())
+				return;
+
+			std::string list;
+			const std::size_t limit = std::min<std::size_t>(a_lines.size(), 20);
+			for (std::size_t i = 0; i < limit; ++i) {
+				if (i > 0)
+					list += ", ";
+				list += std::to_string(a_lines[i]);
+			}
+			if (a_lines.size() > limit) {
+				list += std::format(", ... (+{} more)", a_lines.size() - limit);
+			}
+			logger::warn("Config: skipped {} invalid/unknown line(s) in {} (lines: {})", a_lines.size(), a_source, list);
 		}
 
 		void RefreshBackupFromCurrentIni()
@@ -382,13 +611,12 @@ namespace Config
 				return;
 			}
 
-			std::string invalidReason;
-			bool hasFreshInstall = false;
-			if (!ValidateIniBytes(iniBytes, invalidReason, &hasFreshInstall)) {
-				logger::warn("Config: skipping settings backup refresh ({} is invalid: {}); keeping existing backup untouched", kIniPath, invalidReason);
+			const auto probe = ParseIniBytes(iniBytes, nullptr);
+			if (probe.damaged) {
+				logger::warn("Config: skipping settings backup refresh ({} is damaged: {}); keeping existing backup untouched", kIniPath, probe.damageReason);
 				return;
 			}
-			if (hasFreshInstall) {
+			if (probe.freshInstall) {
 				logger::warn("Config: skipping settings backup refresh ({} contains FreshInstall marker); keeping existing backup untouched", kIniPath);
 				return;
 			}
@@ -398,66 +626,14 @@ namespace Config
 			if (std::filesystem::exists(*backup, ec) && ReadFileBytes(*backup, backupBytes) && backupBytes == iniBytes)
 				return;
 
-			std::filesystem::create_directories(backup->parent_path(), ec);
-			std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
-			if (bout.is_open()) {
-				bout.write(iniBytes.data(), static_cast<std::streamsize>(iniBytes.size()));
-				bout.flush();
-				if (!bout.good())
-					logger::warn("Config: failed to refresh settings backup {}", backup->string());
-				else
-					logger::info("Config: refreshed settings backup {}", backup->string());
+			if (WriteFileAtomic(*backup, iniBytes)) {
+				logger::info("Config: refreshed settings backup {}", backup->string());
 			} else {
-				logger::warn("Config: could not open settings backup {}", backup->string());
+				logger::warn("Config: failed to refresh settings backup {}", backup->string());
 			}
 		}
 
 		void SaveImpl(bool a_writeBackup);
-
-		bool LoadFile(const std::filesystem::path& a_path, Settings& a_s, bool* a_freshInstall = nullptr)
-		{
-			std::ifstream in(a_path);
-			if (!in.is_open())
-				return false;
-
-			std::string section, line;
-			bool firstLine = true;
-			while (std::getline(in, line)) {
-				if (firstLine) {
-					firstLine = false;
-					if (line.size() >= 3 &&
-						static_cast<unsigned char>(line[0]) == 0xEF &&
-						static_cast<unsigned char>(line[1]) == 0xBB &&
-						static_cast<unsigned char>(line[2]) == 0xBF) {
-						line.erase(0, 3);
-					}
-				}
-				// Strip comments (';' anywhere, '#' at line start) and whitespace.
-				if (const auto semi = line.find(';'); semi != std::string::npos) {
-					line.erase(semi);
-				}
-				line = Trim(line);
-				if (line.empty() || line[0] == '#') {
-					continue;
-				}
-				if (line.front() == '[' && line.back() == ']') {
-					section = Trim(line.substr(1, line.size() - 2));
-					continue;
-				}
-				const auto eq = line.find('=');
-				if (eq == std::string::npos) {
-					continue;
-				}
-				const auto key = Trim(line.substr(0, eq));
-				const auto val = Trim(line.substr(eq + 1));
-				if (a_freshInstall && Lower(section) == "internal" && Lower(key) == "freshinstall") {
-					*a_freshInstall = ParseBool(val, false);
-					continue;
-				}
-				Apply(a_s, section, key, val);
-			}
-			return true;
-		}
 
 		bool TryRestoreFromBackup(Settings& a_s, const char* a_reason, bool* a_backupPresent = nullptr)
 		{
@@ -481,16 +657,14 @@ namespace Config
 				return false;
 			}
 
-			std::string invalidReason;
-			if (!ValidateIniBytes(backupBytes, invalidReason)) {
-				logger::warn("Config: settings backup {} is invalid ({}); cannot restore", backup->string(), invalidReason);
+			const auto probe = ParseIniBytes(backupBytes, nullptr);
+			if (probe.damaged) {
+				logger::warn("Config: settings backup {} is damaged ({}); cannot restore", backup->string(), probe.damageReason);
 				return false;
 			}
 
-			if (!LoadFile(*backup, a_s, nullptr)) {
-				logger::warn("Config: failed to load settings backup {}", backup->string());
-				return false;
-			}
+			const auto applied = ParseIniBytes(backupBytes, &a_s);
+			LogSkippedLines(backup->string(), applied.skippedLines);
 
 			logger::info("Config: restored settings from {} ({})", backup->string(), a_reason);
 			SaveImpl(false);
@@ -567,10 +741,11 @@ namespace Config
 			return;
 		}
 
-		std::string invalidReason;
-		if (!ValidateIniBytes(iniBytes, invalidReason)) {
-			logger::warn("Config: {} is invalid ({}); attempting restore from backup", kIniPath, invalidReason);
-			if (TryRestoreFromBackup(s, "invalid INI")) {
+		const auto probe = ParseIniBytes(iniBytes, nullptr);
+		if (probe.damaged) {
+			logger::warn("Config: {} is damaged ({}); quarantining and attempting restore from backup", kIniPath, probe.damageReason);
+			QuarantineDamagedIni(iniBytes);
+			if (TryRestoreFromBackup(s, "damaged INI")) {
 				CaptureStartup();
 				return;
 			}
@@ -580,25 +755,15 @@ namespace Config
 			return;
 		}
 
-		bool freshInstall = false;
-		if (!LoadFile(kIniPath, s, &freshInstall)) {
-			if (TryRestoreFromBackup(s, "unreadable INI")) {
-				CaptureStartup();
-				return;
-			}
-			logger::info("Config: {} could not be opened and no valid backup exists, writing defaults", kIniPath);
-			SaveImpl(false);
-			CaptureStartup();
-			return;
-		}
-
-		if (freshInstall) {
+		if (probe.freshInstall) {
 			bool backupPresent = false;
 			if (TryRestoreFromBackup(s, "mod update", &backupPresent)) {
 				logger::info("Config: loaded {}", kIniPath);
 				CaptureStartup();
 				return;
 			}
+			const auto applied = ParseIniBytes(iniBytes, &s);
+			LogSkippedLines(kIniPath, applied.skippedLines);
 			if (!backupPresent) {
 				logger::info("Config: fresh install with no backup; saving loaded settings to remove FreshInstall marker and creating initial backup");
 				SaveImpl(false);
@@ -606,10 +771,12 @@ namespace Config
 					RefreshBackupFromCurrentIni();
 				}
 			} else {
-				logger::warn("Config: fresh install with invalid existing backup; keeping loaded settings and leaving existing backup untouched");
+				logger::warn("Config: fresh install with damaged existing backup; keeping loaded settings and leaving existing backup untouched");
 				SaveImpl(false);
 			}
 		} else {
+			const auto applied = ParseIniBytes(iniBytes, &s);
+			LogSkippedLines(kIniPath, applied.skippedLines);
 			RefreshBackupFromCurrentIni();
 		}
 
@@ -763,38 +930,18 @@ namespace Config
 
 		const std::string content = o.str();
 
-		std::error_code ec;
 		const std::filesystem::path iniPath(kIniPath);
-		std::filesystem::create_directories(iniPath.parent_path(), ec);
-		// Write directly in-place so Mod Organizer 2's USVFS updates the existing INI inside its mod folder
-		// instead of spilling a new .tmp / INI into Overwrite.
-		std::ofstream out(iniPath, std::ios::trunc | std::ios::binary);
-		if (!out.is_open()) {
+		if (!WriteFileAtomic(iniPath, content)) {
 			saveFailed = true;
 			logger::warn("Config: could not write {}", kIniPath);
-			return;
-		}
-		out << content;
-		out.flush();
-		if (!out.good()) {
-			saveFailed = true;
-			logger::warn("Config: write failed for {}", kIniPath);
 			return;
 		}
 		saveFailed = false;
 
 		if (a_writeBackup) {
 			if (const auto backup = BackupIniPath(); backup) {
-				std::error_code bec;
-				std::filesystem::create_directories(backup->parent_path(), bec);
-				std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
-				if (bout.is_open()) {
-					bout << content;
-					bout.flush();
-					if (!bout.good())
-						logger::warn("Config: failed to write settings backup {}", backup->string());
-				} else {
-					logger::warn("Config: could not open settings backup {}", backup->string());
+				if (!WriteFileAtomic(*backup, content)) {
+					logger::warn("Config: failed to write settings backup {}", backup->string());
 				}
 			}
 		}

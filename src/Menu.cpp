@@ -89,7 +89,7 @@ namespace Menu
 		{
 			std::string upscalerProvider, frameGenProvider, frameGenState, frameGenRequested, neuralRendering, notes, error, gpu, capPacer, optiScalerStatus, optiScalerRoles;
 			std::vector<std::string> versions;
-			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFeedFsrFg = false, optiScalerFgActive = false, optiScalerRatioOverrideActive = false, enb = false, presentUpscaling = false, antiLag2 = false;
+			bool ffxLoaded = false, proxyActive = false, generating = false, streamlineLoaded = false, optiScalerLoaded = false, optiScalerFromGameFolder = false, optiScalerFeedFsrFg = false, optiScalerFgActive = false, optiScalerRatioOverrideActive = false, enb = false, presentUpscaling = false, antiLag2 = false;
 			Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
 			std::uint32_t vendor = 0, maxGenerated = 1, rw = 0, rh = 0, dw = 0, dh = 0;
 			float textureLodBias = 0.0f;
@@ -116,6 +116,7 @@ namespace Menu
 			c.generating = st.frameGenerationRunning;
 			c.streamlineLoaded = st.streamlineLoaded;
 			c.optiScalerLoaded = st.optiScalerLoaded;
+			c.optiScalerFromGameFolder = st.optiScalerFromGameFolder;
 			c.optiScalerFeedFsrFg = st.optiScalerFeedFsrFg;
 			c.optiScalerFgActive = st.optiScalerFgActive;
 			c.optiScalerRatioOverrideActive = st.optiScalerRatioOverrideActive;
@@ -717,9 +718,7 @@ namespace Menu
 			{
 				const bool optiFgFromStartup = a_st.optiScalerRoles.find(" + FG (") != std::string::npos;
 				const bool optiOwnsFg = a_st.optiScalerLoaded && (!a_st.optiScalerFeedFsrFg || optiFgFromStartup);
-				const bool optiFromGameFolder =
-					a_st.optiScalerLoaded &&
-					LowerStr(a_st.optiScalerStatus).find("game folder") != std::string::npos;
+				const bool optiFromGameFolder = a_st.optiScalerFromGameFolder;
 				if (optiOwnsFg) {
 					if (optiFromGameFolder) {
 						bool v = false;
@@ -1466,6 +1465,12 @@ namespace Menu
 					ImGui::TextColored(OptiScalerStateColor(a_st.optiScalerState), "%s", a_st.optiScalerStatus.c_str());
 				}
 
+				if (a_st.optiScalerFromGameFolder) {
+					ImGui::PushStyleColor(ImGuiCol_Text, kYellow);
+					ImGui::TextWrapped("Note: OptiScaler is loaded from the game folder. This tab edits Data\\OptiScaler\\OptiScaler.ini, not the active game-folder copy.");
+					ImGui::PopStyleColor();
+				}
+
 				if (!OptiScalerIni::IsLoaded()) {
 					ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
 					ImGui::Spacing();
@@ -2029,9 +2034,7 @@ namespace Menu
 		{
 			Touch();
 			const auto st = CopyStatus();
-			const bool optiFromGameFolder =
-				st.optiScalerLoaded &&
-				LowerStr(st.optiScalerStatus).find("game folder") != std::string::npos;
+			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
 				EnsureOptiIniLoaded();
 			ScopedSlopDarkTheme theme;

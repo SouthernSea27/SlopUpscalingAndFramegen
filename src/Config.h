@@ -131,6 +131,7 @@ namespace Config
 		std::uint32_t vendorId = 0;                             // 0x1002 AMD, 0x10DE NVIDIA, 0x8086 Intel
 		bool streamlineLoaded = false;                          // NVIDIA Streamline initialised at startup
 		bool optiScalerLoaded = false;                          // OptiScaler passthrough active this session
+		bool optiScalerFromGameFolder = false;                  // OptiScaler was already loaded from the game folder
 		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
 		bool optiScalerFgActive = false;                        // true when OptiScaler is kOk and owns FG output
 		bool optiScalerRatioOverrideActive = false;             // true only when active render scale came from OptiScaler's ratio query

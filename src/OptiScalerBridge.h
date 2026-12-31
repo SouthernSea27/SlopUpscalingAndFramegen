@@ -24,6 +24,9 @@ namespace OptiScalerBridge
 	// True once OptiScaler is active in this session (loaded by us or already loaded from game root).
 	bool IsActive();
 
+	// True once OptiScaler is active and was already loaded from the game folder (not Data\OptiScaler).
+	bool IsLoadedFromGameFolder();
+
 	// True when OptiScaler is active and OptiScaler.ini [FrameGen] FGInput selects FSR-FG (or nofg/auto),
 	// so the plugin should feed its FFX FG + real HUD-less buffer instead of a plain passthrough swap chain.
 	bool ShouldFeedFsrFg();
