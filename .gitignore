@@ -21,6 +21,11 @@ dist/
 *.vcpkg*
 vcpkg_installed/
 
+# Required MIT-licensed AMD FidelityFX DX12 loader (linked by CMakeLists.txt)
+!extern/FidelityFX/bin/
+!extern/FidelityFX/bin/amd_fidelityfx_loader_dx12.dll
+!extern/FidelityFX/bin/amd_fidelityfx_loader_dx12.lib
+
 # IDE & caches
 .vs/
 .vscode/

@@ -89,17 +89,18 @@ namespace Hotkeys
 			// True when a_code completes the binding: it is one of the binding's keys and the other is held.
 			bool Matches(const Config::Hotkey& a_hk, std::uint32_t a_code) const
 			{
-				if (a_hk.key1 == 0) {
+				const auto hk = Config::ReadHotkey(a_hk);
+				if (hk.key1 == 0) {
 					return false;
 				}
-				if (a_hk.key2 == 0) {
-					return a_code == a_hk.key1;
+				if (hk.key2 == 0) {
+					return a_code == hk.key1;
 				}
-				if (a_code == a_hk.key1) {
-					return IsHeld(_pressed, a_hk.key2);
+				if (a_code == hk.key1) {
+					return IsHeld(_pressed, hk.key2);
 				}
-				if (a_code == a_hk.key2) {
-					return IsHeld(_pressed, a_hk.key1);
+				if (a_code == hk.key2) {
+					return IsHeld(_pressed, hk.key1);
 				}
 				return false;
 			}
@@ -131,17 +132,17 @@ namespace Hotkeys
 					const bool v = !s.frameGeneration.load();
 					s.frameGeneration = v;
 					Notify("Frame generation", v);
-					Config::Save();
+					Config::MarkDirty();
 				} else if (Matches(s.toggleUpscaling, a_code)) {
 					const bool v = !s.upscaling.load();
 					s.upscaling = v;
 					Notify("Upscaling", v);
-					Config::Save();
+					Config::MarkDirty();
 				} else if (Matches(s.toggleOverlay, a_code)) {
 					const bool v = !s.showOverlay.load();
 					s.showOverlay = v;
 					Notify("FPS overlay", v);
-					Config::Save();
+					Config::MarkDirty();
 				}
 			}
 
@@ -159,14 +160,13 @@ namespace Hotkeys
 							return;
 						}
 					}
-					_target->key1 = _captured[0];
-					_target->key2 = _captured.size() > 1 ? _captured[1] : 0;
+					Config::WriteHotkey(*_target, _captured[0], _captured.size() > 1 ? _captured[1] : 0);
 					_target = nullptr;
 					_captured.clear();
 					finished = true;
 				}
 				if (finished) {
-					Config::Save();
+					Config::MarkDirty();
 				}
 			}
 

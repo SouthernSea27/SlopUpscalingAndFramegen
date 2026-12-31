@@ -37,7 +37,6 @@ namespace Menu
 		};
 
 		std::optional<TabId> pendingTab;
-		std::atomic<std::uint64_t> lastRenderMs{ 0 };  // GetTickCount64 of the last menu frame
 		std::atomic<bool> smfHudActive{ false };
 		SKSEMenuFramework::Model::HudElement* hudElement = nullptr;
 
@@ -292,7 +291,7 @@ namespace Menu
 				Hotkeys::BeginCapture(&a_hotkey);
 			ImGui::SameLine();
 			if (ImGui::Button("Clear")) {
-				a_hotkey = {};
+				Config::WriteHotkey(a_hotkey, 0, 0);
 				Config::MarkDirty();
 			}
 			ImGui::PopID();
@@ -2008,11 +2007,8 @@ namespace Menu
 			ImGui::PopStyleVar(6);
 		}
 
-		void Touch() { lastRenderMs = GetTickCount64(); }
-
 		void __stdcall RenderLog()
 		{
-			Touch();
 			ScopedSlopDarkTheme theme;
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
 				ImGui::SeparatorText("Recent log (newest last)");
@@ -2032,7 +2028,6 @@ namespace Menu
 
 		void __stdcall RenderSettings()
 		{
-			Touch();
 			const auto st = CopyStatus();
 			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
@@ -2069,25 +2064,6 @@ namespace Menu
 			}
 			ImGui::EndChild();
 		}
-
-		// Debounced auto-save (~500 ms after last edit while open, and on close/switch away).
-		void SaveOnCloseLoop()
-		{
-			for (;;) {
-				std::this_thread::sleep_for(std::chrono::milliseconds(250));
-				if (!Config::dirty.load())
-					continue;
-				const auto now = GetTickCount64();
-				const auto lastEdit = Config::lastEditMs.load();
-				const auto lastDraw = lastRenderMs.load();
-				const bool editSettled = (lastEdit != 0 && now - lastEdit >= 500);
-				const bool menuClosed = (lastDraw != 0 && now - lastDraw >= 500);
-				if (editSettled || menuClosed) {
-					Config::Save();
-					logger::info("Menu: settings auto-saved");
-				}
-			}
-		}
 	}
 
 	bool IsSmfHudActive()
@@ -2107,7 +2083,6 @@ namespace Menu
 		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
 		hudElement = SKSEMenuFramework::AddHudElement(RenderOverlayHud);
 		smfHudActive = (hudElement != nullptr && hudElement->IsRegistered());
-		std::thread(SaveOnCloseLoop).detach();
 		logger::info("Menu: registered with SKSE Menu Framework (HUD overlay widget: {})",
 			smfHudActive.load() ? "SMF" : "D3D11 fallback");
 	}

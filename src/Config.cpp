@@ -1,9 +1,11 @@
 #include "Config.h"
 
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 namespace Config
 {
@@ -16,8 +18,15 @@ namespace Config
 		constexpr std::string_view kIniEndMarker = "; SLOP_INI_END (do not remove)";
 
 		std::mutex g_versionMutex;
+		std::mutex g_hotkeyMutex;
 		std::string g_enbVersion = "FSR 3";  // guarded by g_versionMutex
 		StartupValues startupValues;
+
+		std::mutex g_autoSaveMutex;
+		std::condition_variable g_autoSaveCv;
+		bool g_autoSaveStopping = false;
+		std::thread* g_autoSaveThread = nullptr;  // stopped and joined in atexit(Shutdown)
+		std::once_flag g_autoSaveOnce;
 
 		void CaptureStartup()
 		{
@@ -294,18 +303,24 @@ namespace Config
 				}
 			} else if (sec == "hotkeys") {
 				if (key == "toggleframegeneration") {
-					if (a_s)
-						a_s->toggleFrameGeneration = ParseHotkey(a_value, a_s->toggleFrameGeneration);
+					if (a_s) {
+						const auto parsed = ParseHotkey(a_value, ReadHotkey(a_s->toggleFrameGeneration));
+						WriteHotkey(a_s->toggleFrameGeneration, parsed.key1, parsed.key2);
+					}
 					return true;
 				}
 				if (key == "toggleupscaling") {
-					if (a_s)
-						a_s->toggleUpscaling = ParseHotkey(a_value, a_s->toggleUpscaling);
+					if (a_s) {
+						const auto parsed = ParseHotkey(a_value, ReadHotkey(a_s->toggleUpscaling));
+						WriteHotkey(a_s->toggleUpscaling, parsed.key1, parsed.key2);
+					}
 					return true;
 				}
 				if (key == "toggleoverlay") {
-					if (a_s)
-						a_s->toggleOverlay = ParseHotkey(a_value, a_s->toggleOverlay);
+					if (a_s) {
+						const auto parsed = ParseHotkey(a_value, ReadHotkey(a_s->toggleOverlay));
+						WriteHotkey(a_s->toggleOverlay, parsed.key1, parsed.key2);
+					}
 					return true;
 				}
 			} else if (sec == "overlay") {
@@ -887,168 +902,271 @@ namespace Config
 
 	const StartupValues& Startup() { return startupValues; }
 
+	Hotkey ReadHotkey(const Hotkey& a_hotkey)
+	{
+		std::lock_guard lock(g_hotkeyMutex);
+		return a_hotkey;
+	}
+
+	void WriteHotkey(Hotkey& a_hotkey, std::uint32_t a_key1, std::uint32_t a_key2)
+	{
+		std::lock_guard lock(g_hotkeyMutex);
+		a_hotkey.key1 = a_key1;
+		a_hotkey.key2 = a_key2;
+	}
+
 	void MarkDirty()
 	{
-		dirty = true;
 		lastEditMs = GetTickCount64();
+		{
+			std::lock_guard lock(g_autoSaveMutex);
+			dirty = true;
+		}
+		g_autoSaveCv.notify_one();
 	}
 
 	namespace
 	{
+		std::string SerializeSettings()
+		{
+			auto& s = Get();
+
+			// Re-clamp in case the menu wrote something out of range.
+			const auto quality = std::min<std::uint32_t>(s.quality.load(), 4);
+			const auto sharp = std::clamp(s.sharpness.load(), 0.0f, 1.0f);
+
+			char sharpBuf[32];
+			std::snprintf(sharpBuf, sizeof(sharpBuf), "%.2f", sharp);
+
+			const auto b = [](bool v) { return v ? "true" : "false"; };
+
+			const auto hkFg = ReadHotkey(s.toggleFrameGeneration);
+			const auto hkUp = ReadHotkey(s.toggleUpscaling);
+			const auto hkOv = ReadHotkey(s.toggleOverlay);
+
+			std::ostringstream o;
+			o << kIniBeginMarker << "\n"
+			  << "; FSR4Standalone settings. Edited by the in-game menu (SKSE Menu Framework) or by hand.\n\n"
+			  << "[Upscaling]\n"
+			  << "; Replace the game's TAA with upscaling (see Backend). false = leave TAA alone (frame generation only).\n"
+			  << "Enabled=" << b(s.upscaling.load()) << "\n"
+			  << "; 0 = Native AA (100%), 1 = Quality (67%), 2 = Balanced (59%), 3 = Performance (50%), 4 = Ultra Performance (33%).\n"
+			  << "Quality=" << quality << "\n"
+			  << "; RCAS sharpening strength, 0.0 to 1.0.\n"
+			  << "Sharpness=" << sharpBuf << "\n"
+			  << "; FSR provider name, or Auto for the newest the GPU/driver supports.\n"
+			  << "Version=" << GetUpscalerVersion() << "\n"
+			  << "; Upscaler: 0 = AMD FSR, 1 = Intel XeSS, 2 = NVIDIA DLSS (DLAA at Native AA). Falls back to FSR if unavailable.\n"
+			  << "Backend=" << s.upscalerBackend.load() << "\n"
+			  << "; DLSS model preset: 0 = default, 1 = J, 2 = K, 3 = L, 4 = M.\n"
+			  << "DLSSPreset=" << s.dlssPreset.load() << "\n"
+			  << "\n"
+			  << "[ENB]\n"
+			  << "; ENB profile: used only while ENB is present; the [Upscaling] settings apply without ENB.\n"
+			  << "; Upscaler with ENB: 0 = AMD FSR, 1 = Intel XeSS. Live.\n"
+			  << "Backend=" << s.enbUpscalerBackend.load() << "\n"
+			  << "; FSR version: FSR 3 = newest FSR 3.x (fast at native, like doodlum's ENB Anti-Aliasing), FSR 4 = newest\n"
+			  << "; FSR 4.x (best quality), Auto, or an exact name from the menu. Live.\n"
+			  << "FSRVersion=" << GetEnbUpscalerVersion() << "\n"
+			  << "; FSR sharpening with ENB, 0.0 to 1.0. Live.\n"
+			  << "Sharpness=" << NumStr(s.enbSharpness.load()) << "\n"
+			  << "; Render smaller for more FPS: the game and ENB render at RenderSize, FSR brings it back to full size.\n"
+			  << "; false = FSR as native anti-aliasing. Restart.\n"
+			  << "RenderSmaller=" << b(s.renderSmallerWithEnb.load()) << "\n"
+			  << "; Render size when rendering smaller: 1 = 67%, 2 = 59%, 3 = 50%, 4 = 33%. Restart.\n"
+			  << "RenderSize=" << s.enbQuality.load() << "\n"
+			  << "; Native-resolution UI: HUD and menus are drawn at full resolution in their own layer and laid over\n"
+			  << "; the upscaled frame. false = the UI is upscaled with the frame. Live.\n"
+			  << "SharpUI=" << b(s.enbSharpUI.load()) << "\n"
+			  << "; Texture sharpening: negative texture LOD bias (full-res bias when rendering smaller, -0.5 for Native AA). Restart.\n"
+			  << "TextureSharpening=" << b(s.enbTextureSharpening.load()) << "\n\n"
+			  << "[NeuralRendering]\n"
+			  << "; NVIDIA DLSS 5 Neural Rendering on the upscaled frame. Needs nvngx_dlssnr.dll in SKSE\\Plugins\\FSR4Standalone\\\n"
+			  << "; and an RTX GPU (or a DLSS-on-AMD layer such as DLSS-NR-on-AMD).\n"
+			  << "Enabled=" << b(s.neuralRendering.load()) << "\n"
+			  << "; Blend of the Neural Rendering result, 0.0 to 1.0.\n"
+			  << "Intensity=" << NumStr(s.neuralRenderingIntensity.load()) << "\n\n"
+			  << "[FrameGeneration]\n"
+			  << "; Generate extra frames (needs the D3D12 swap chain, i.e. borderless/windowed).\n"
+			  << "Enabled=" << b(s.frameGeneration.load()) << "\n"
+			  << "; Run FSR frame generation on an async compute queue alongside rendering. Usually smoother;\n"
+			  << "; turn off if you see stutter, flicker or crashes. Live.\n"
+			  << "AsyncCompute=" << b(s.frameGenerationAsync.load()) << "\n"
+			  << "; Keep generating frames while a game menu is open (menus that stop the 3D scene are\n"
+			  << "; interpolated without motion vectors). Live.\n"
+			  << "AllowInMenus=" << b(s.frameGenerationInMenus.load()) << "\n"
+			  << "; Keep generating frames during loading screens (interpolated without motion vectors if needed). Live.\n"
+			  << "AllowInLoadingScreens=" << b(s.frameGenerationInLoading.load()) << "\n"
+			  << "; Replace the game's swap chain (needed for frame generation; works under ENB/ReShade).\n"
+			  << "; false = leave the swap chain to ENB/ReShade: no frame generation, upscaling still works. Restart.\n"
+			  << "ReplaceSwapChain=" << b(s.replaceSwapChain.load()) << "\n"
+			  << "; Pace frames to the refresh rate when VSync is off (for VRR displays).\n"
+			  << "FrameLimiter=" << b(s.frameLimiter.load()) << "\n"
+			  << "; Allow frame generation on displays below 120 Hz. Live.\n"
+			  << "AllowBelow120Hz=" << b(s.frameGenerationLowRefresh.load()) << "\n"
+			  << "; Frame generator: 0 = AMD FSR FG, 1 = Intel XeFG (+XeLL), 2 = NVIDIA DLSS-G (+Reflex). Restart required.\n"
+			  << "Backend=" << s.frameGenBackend.load() << "\n"
+			  << "; Generated frames per real frame for DLSS-G and XeFG: 1 = 2x, 2 = 3x, 3 = 4x (capped by what the\n"
+			  << "; runtime supports). FSR FG is always 2x. Live.\n"
+			  << "DLSSGFrames=" << s.dlssgGenerated.load() << "\n"
+			  << "; Low latency (AMD Anti-Lag 2 with FSR FG, Intel XeLL with XeFG, NVIDIA Reflex with DLSS-G): 0 = off, 1 = on, 2 = on + boost (Reflex only).\n"
+			  << "LowLatency=" << s.reflexMode.load() << "\n\n"
+			  << "[FrameRate]\n"
+			  << "; FPS cap on frames shown (generated ones included), enforced last before the display, so it\n"
+			  << "; wins over in-game limiters that are set higher. 0 = off. Live.\n"
+			  << "Cap=" << s.fpsCap.load() << "\n"
+			  << "; VSync: 0 = auto (off while FG generates), 1 = force off, 2 = force on. Live.\n"
+			  << "VSync=" << s.vsyncOverride.load() << "\n"
+			  << "; Force override VSync and FPS cap: forces VSync off, disables all plugin/XeLL caps, and clears iVSyncPresentInterval. Live.\n"
+			  << "ForceOverrideVsyncAndCap=" << b(s.forceUnlockFramerate.load()) << "\n\n"
+			  << "[GPU]\n"
+			  << "; Report the GPU as an NVIDIA RTX 4090 to NVIDIA components only (Streamline, NGX), for use with a\n"
+			  << "; DLSS-on-AMD layer such as DLSS-NR-on-AMD / OptiScaler. Restart required.\n"
+			  << "SpoofNvidia=" << b(s.spoofNvidia.load()) << "\n\n"
+			  << "[OptiScaler]\n"
+			  << "; Load Data\\OptiScaler\\OptiScaler.asi (fallback OptiScaler.dll) and hand off a plain D3D12 swap chain\n"
+			  << "; so OptiScaler can own both upscaling and frame generation (press Insert in-game). Restart required.\n"
+			  << "Enabled=" << b(s.optiScaler.load()) << "\n\n"
+			  << "[Overlay]\n"
+			  << "; Performance overlay. Every Show* line is a separate item. All live.\n"
+			  << "Enabled=" << b(s.showOverlay.load()) << "\n"
+			  << "; 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right.\n"
+			  << "Corner=" << s.overlayCorner.load() << "\n"
+			  << "; 0 = small, 1 = normal, 2 = large.\n"
+			  << "Size=" << s.overlaySize.load() << "\n"
+			  << "ShowVersion=" << b(s.overlayVersion.load()) << "\n"
+			  << "ShowRealFPS=" << b(s.overlayRealFps.load()) << "\n"
+			  << "ShowShownFPS=" << b(s.overlayShownFps.load()) << "\n"
+			  << "ShowFrameTime=" << b(s.overlayFrameTime.load()) << "\n"
+			  << "ShowLows=" << b(s.overlayLows.load()) << "\n"
+			  << "ShowGraph=" << b(s.overlayGraph.load()) << "\n"
+			  << "ShowUpscaler=" << b(s.overlayUpscaler.load()) << "\n"
+			  << "ShowFrameGen=" << b(s.overlayFrameGen.load()) << "\n"
+			  << "ShowLatency=" << b(s.overlayLatency.load()) << "\n"
+			  << "ShowGPU=" << b(s.overlayGpu.load()) << "\n"
+			  << "ShowVRAM=" << b(s.overlayVram.load()) << "\n"
+			  << "ShowCPU=" << b(s.overlayCpu.load()) << "\n"
+			  << "ShowRAM=" << b(s.overlayRam.load()) << "\n"
+			  << "ShowGPUTime=" << b(s.overlayGpuTime.load()) << "\n"
+			  << "; Write one line of frame statistics per second to FSR4Standalone.log.\n"
+			  << "DiagnosticsLog=" << b(s.diagnosticsLog.load()) << "\n\n"
+			  << "[Hotkeys]\n"
+			  << "; Two numbers per binding: key1,key2 (key2 = 0 for a single key, 0,0 = unbound).\n"
+			  << "; Keyboard = DirectInput scan code (0x2A = Left Shift, 0x43 = F9). Mouse = 0x100 + button (0x100 = Left).\n"
+			  << "; Both keys must be held; order does not matter.\n"
+			  << "ToggleFrameGeneration=" << HotkeyToString(hkFg) << "\n"
+			  << "ToggleUpscaling=" << HotkeyToString(hkUp) << "\n"
+			  << "ToggleOverlay=" << HotkeyToString(hkOv) << "\n";
+
+			if (s.lowerResolutionWithEnb.load())
+				o << "\n; Legacy option (preserved because enabled).\n[Upscaling]\nLowerResolutionWithENB=true\n";
+
+			o << "\n" << kIniEndMarker << "\n";
+			return o.str();
+		}
+
 		void SaveImpl(bool a_writeBackup)
 		{
 			static std::mutex saveMutex;
 			std::scoped_lock lock(saveMutex);
-			// Clear dirty before reading settings so an edit during Save() isn't lost, and a
-			// locked/read-only file never triggers an infinite 250 ms retry loop.
-			dirty.exchange(false);
-			auto& s = Get();
+			// Clear dirty before snapshotting settings so an edit during Save() isn't lost, and a
+			// locked/read-only file never triggers an infinite retry loop.
+			{
+				std::lock_guard dirtyLock(g_autoSaveMutex);
+				dirty = false;
+			}
 
-		// Re-clamp in case the menu wrote something out of range.
-		const auto quality = std::min<std::uint32_t>(s.quality, 4);
-		const auto sharp = std::clamp(static_cast<float>(s.sharpness), 0.0f, 1.0f);
+			const std::string content = SerializeSettings();
 
-		char sharpBuf[32];
-		std::snprintf(sharpBuf, sizeof(sharpBuf), "%.2f", sharp);
+			const std::filesystem::path iniPath(kIniPath);
+			if (!WriteFileInPlace(iniPath, content)) {
+				saveFailed = true;
+				logger::warn("Config: could not write {}", kIniPath);
+				return;
+			}
+			saveFailed = false;
 
-		const auto b = [](bool v) { return v ? "true" : "false"; };
-
-		std::ostringstream o;
-		o << kIniBeginMarker << "\n"
-		  << "; FSR4Standalone settings. Edited by the in-game menu (SKSE Menu Framework) or by hand.\n\n"
-		  << "[Upscaling]\n"
-		  << "; Replace the game's TAA with upscaling (see Backend). false = leave TAA alone (frame generation only).\n"
-		  << "Enabled=" << b(s.upscaling) << "\n"
-		  << "; 0 = Native AA (100%), 1 = Quality (67%), 2 = Balanced (59%), 3 = Performance (50%), 4 = Ultra Performance (33%).\n"
-		  << "Quality=" << quality << "\n"
-		  << "; RCAS sharpening strength, 0.0 to 1.0.\n"
-		  << "Sharpness=" << sharpBuf << "\n"
-		  << "; FSR provider name, or Auto for the newest the GPU/driver supports.\n"
-		  << "Version=" << GetUpscalerVersion() << "\n"
-		  << "; Upscaler: 0 = AMD FSR, 1 = Intel XeSS, 2 = NVIDIA DLSS (DLAA at Native AA). Falls back to FSR if unavailable.\n"
-		  << "Backend=" << s.upscalerBackend.load() << "\n"
-		  << "; DLSS model preset: 0 = default, 1 = J, 2 = K, 3 = L, 4 = M.\n"
-		  << "DLSSPreset=" << s.dlssPreset.load() << "\n"
-		  << "\n"
-		  << "[ENB]\n"
-		  << "; ENB profile: used only while ENB is present; the [Upscaling] settings apply without ENB.\n"
-		  << "; Upscaler with ENB: 0 = AMD FSR, 1 = Intel XeSS. Live.\n"
-		  << "Backend=" << s.enbUpscalerBackend.load() << "\n"
-		  << "; FSR version: FSR 3 = newest FSR 3.x (fast at native, like doodlum's ENB Anti-Aliasing), FSR 4 = newest\n"
-		  << "; FSR 4.x (best quality), Auto, or an exact name from the menu. Live.\n"
-		  << "FSRVersion=" << GetEnbUpscalerVersion() << "\n"
-		  << "; FSR sharpening with ENB, 0.0 to 1.0. Live.\n"
-		  << "Sharpness=" << NumStr(s.enbSharpness) << "\n"
-		  << "; Render smaller for more FPS: the game and ENB render at RenderSize, FSR brings it back to full size.\n"
-		  << "; false = FSR as native anti-aliasing. Restart.\n"
-		  << "RenderSmaller=" << b(s.renderSmallerWithEnb) << "\n"
-		  << "; Render size when rendering smaller: 1 = 67%, 2 = 59%, 3 = 50%, 4 = 33%. Restart.\n"
-		  << "RenderSize=" << s.enbQuality.load() << "\n"
-		  << "; Native-resolution UI: HUD and menus are drawn at full resolution in their own layer and laid over\n"
-		  << "; the upscaled frame. false = the UI is upscaled with the frame. Live.\n"
-		  << "SharpUI=" << b(s.enbSharpUI) << "\n"
-		  << "; Texture sharpening: negative texture LOD bias (full-res bias when rendering smaller, -0.5 for Native AA). Restart.\n"
-		  << "TextureSharpening=" << b(s.enbTextureSharpening) << "\n\n"
-		  << "[NeuralRendering]\n"
-		  << "; NVIDIA DLSS 5 Neural Rendering on the upscaled frame. Needs nvngx_dlssnr.dll in SKSE\\Plugins\\FSR4Standalone\\\n"
-		  << "; and an RTX GPU (or a DLSS-on-AMD layer such as DLSS-NR-on-AMD).\n"
-		  << "Enabled=" << b(s.neuralRendering) << "\n"
-		  << "; Blend of the Neural Rendering result, 0.0 to 1.0.\n"
-		  << "Intensity=" << NumStr(s.neuralRenderingIntensity) << "\n\n"
-		  << "[FrameGeneration]\n"
-		  << "; Generate extra frames (needs the D3D12 swap chain, i.e. borderless/windowed).\n"
-		  << "Enabled=" << b(s.frameGeneration) << "\n"
-		  << "; Run FSR frame generation on an async compute queue alongside rendering. Usually smoother;\n"
-		  << "; turn off if you see stutter, flicker or crashes. Live.\n"
-		  << "AsyncCompute=" << b(s.frameGenerationAsync) << "\n"
-		  << "; Keep generating frames while a game menu is open (menus that stop the 3D scene are\n"
-		  << "; interpolated without motion vectors). Live.\n"
-		  << "AllowInMenus=" << b(s.frameGenerationInMenus) << "\n"
-		  << "; Keep generating frames during loading screens (interpolated without motion vectors if needed). Live.\n"
-		  << "AllowInLoadingScreens=" << b(s.frameGenerationInLoading) << "\n"
-		  << "; Replace the game's swap chain (needed for frame generation; works under ENB/ReShade).\n"
-		  << "; false = leave the swap chain to ENB/ReShade: no frame generation, upscaling still works. Restart.\n"
-		  << "ReplaceSwapChain=" << b(s.replaceSwapChain) << "\n"
-		  << "; Pace frames to the refresh rate when VSync is off (for VRR displays).\n"
-		  << "FrameLimiter=" << b(s.frameLimiter) << "\n"
-		  << "; Allow frame generation on displays below 120 Hz. Live.\n"
-		  << "AllowBelow120Hz=" << b(s.frameGenerationLowRefresh) << "\n"
-		  << "; Frame generator: 0 = AMD FSR FG, 1 = Intel XeFG (+XeLL), 2 = NVIDIA DLSS-G (+Reflex). Restart required.\n"
-		  << "Backend=" << s.frameGenBackend.load() << "\n"
-		  << "; Generated frames per real frame for DLSS-G and XeFG: 1 = 2x, 2 = 3x, 3 = 4x (capped by what the\n"
-		  << "; runtime supports). FSR FG is always 2x. Live.\n"
-		  << "DLSSGFrames=" << s.dlssgGenerated.load() << "\n"
-		  << "; Low latency (AMD Anti-Lag 2 with FSR FG, Intel XeLL with XeFG, NVIDIA Reflex with DLSS-G): 0 = off, 1 = on, 2 = on + boost (Reflex only).\n"
-		  << "LowLatency=" << s.reflexMode.load() << "\n\n"
-		  << "[FrameRate]\n"
-		  << "; FPS cap on frames shown (generated ones included), enforced last before the display, so it\n"
-		  << "; wins over in-game limiters that are set higher. 0 = off. Live.\n"
-		  << "Cap=" << s.fpsCap.load() << "\n"
-		  << "; VSync: 0 = auto (off while FG generates), 1 = force off, 2 = force on. Live.\n"
-		  << "VSync=" << s.vsyncOverride.load() << "\n"
-		  << "; Force override VSync and FPS cap: forces VSync off, disables all plugin/XeLL caps, and clears iVSyncPresentInterval. Live.\n"
-		  << "ForceOverrideVsyncAndCap=" << b(s.forceUnlockFramerate) << "\n\n"
-		  << "[GPU]\n"
-		  << "; Report the GPU as an NVIDIA RTX 4090 to NVIDIA components only (Streamline, NGX), for use with a\n"
-		  << "; DLSS-on-AMD layer such as DLSS-NR-on-AMD / OptiScaler. Restart required.\n"
-		  << "SpoofNvidia=" << b(s.spoofNvidia) << "\n\n"
-		  << "[OptiScaler]\n"
-		  << "; Load Data\\OptiScaler\\OptiScaler.asi (fallback OptiScaler.dll) and hand off a plain D3D12 swap chain\n"
-		  << "; so OptiScaler can own both upscaling and frame generation (press Insert in-game). Restart required.\n"
-		  << "Enabled=" << b(s.optiScaler) << "\n\n"
-		  << "[Overlay]\n"
-		  << "; Performance overlay. Every Show* line is a separate item. All live.\n"
-		  << "Enabled=" << b(s.showOverlay) << "\n"
-		  << "; 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right.\n"
-		  << "Corner=" << s.overlayCorner.load() << "\n"
-		  << "; 0 = small, 1 = normal, 2 = large.\n"
-		  << "Size=" << s.overlaySize.load() << "\n"
-		  << "ShowVersion=" << b(s.overlayVersion) << "\n"
-		  << "ShowRealFPS=" << b(s.overlayRealFps) << "\n"
-		  << "ShowShownFPS=" << b(s.overlayShownFps) << "\n"
-		  << "ShowFrameTime=" << b(s.overlayFrameTime) << "\n"
-		  << "ShowLows=" << b(s.overlayLows) << "\n"
-		  << "ShowGraph=" << b(s.overlayGraph) << "\n"
-		  << "ShowUpscaler=" << b(s.overlayUpscaler) << "\n"
-		  << "ShowFrameGen=" << b(s.overlayFrameGen) << "\n"
-		  << "ShowLatency=" << b(s.overlayLatency) << "\n"
-		  << "ShowGPU=" << b(s.overlayGpu) << "\n"
-		  << "ShowVRAM=" << b(s.overlayVram) << "\n"
-		  << "ShowCPU=" << b(s.overlayCpu) << "\n"
-		  << "ShowRAM=" << b(s.overlayRam) << "\n"
-		  << "ShowGPUTime=" << b(s.overlayGpuTime) << "\n"
-		  << "; Write one line of frame statistics per second to FSR4Standalone.log.\n"
-		  << "DiagnosticsLog=" << b(s.diagnosticsLog) << "\n\n"
-		  << "[Hotkeys]\n"
-		  << "; Two numbers per binding: key1,key2 (key2 = 0 for a single key, 0,0 = unbound).\n"
-		  << "; Keyboard = DirectInput scan code (0x2A = Left Shift, 0x43 = F9). Mouse = 0x100 + button (0x100 = Left).\n"
-		  << "; Both keys must be held; order does not matter.\n"
-		  << "ToggleFrameGeneration=" << HotkeyToString(s.toggleFrameGeneration) << "\n"
-		  << "ToggleUpscaling=" << HotkeyToString(s.toggleUpscaling) << "\n"
-		  << "ToggleOverlay=" << HotkeyToString(s.toggleOverlay) << "\n";
-
-		if (s.lowerResolutionWithEnb.load())
-			o << "\n; Legacy option (preserved because enabled).\n[Upscaling]\nLowerResolutionWithENB=true\n";
-
-		o << "\n" << kIniEndMarker << "\n";
-
-		const std::string content = o.str();
-
-		const std::filesystem::path iniPath(kIniPath);
-		if (!WriteFileInPlace(iniPath, content)) {
-			saveFailed = true;
-			logger::warn("Config: could not write {}", kIniPath);
-			return;
-		}
-		saveFailed = false;
-
-		if (a_writeBackup) {
-			if (const auto backup = BackupIniPath(); backup) {
-				if (!WriteFileAtomic(*backup, content)) {
-					logger::warn("Config: failed to write settings backup {}", backup->string());
+			if (a_writeBackup) {
+				if (const auto backup = BackupIniPath(); backup) {
+					if (!WriteFileAtomic(*backup, content)) {
+						logger::warn("Config: failed to write settings backup {}", backup->string());
+					}
 				}
 			}
 		}
+
+		void AutoSaveLoop()
+		{
+			constexpr std::uint64_t kDebounceMs = 500;
+			std::unique_lock lock(g_autoSaveMutex);
+			for (;;) {
+				g_autoSaveCv.wait(lock, []() {
+					return g_autoSaveStopping || dirty.load();
+				});
+				if (g_autoSaveStopping) {
+					break;
+				}
+
+				const auto now = GetTickCount64();
+				const auto lastEdit = lastEditMs.load();
+				if (lastEdit != 0 && now >= lastEdit && (now - lastEdit) < kDebounceMs) {
+					const auto remaining = kDebounceMs - (now - lastEdit);
+					g_autoSaveCv.wait_for(lock, std::chrono::milliseconds(remaining), []() {
+						return g_autoSaveStopping;
+					});
+					if (g_autoSaveStopping) {
+						break;
+					}
+					const auto now2 = GetTickCount64();
+					const auto lastEdit2 = lastEditMs.load();
+					if (dirty.load() && lastEdit2 != 0 && now2 >= lastEdit2 && (now2 - lastEdit2) < kDebounceMs) {
+						continue;
+					}
+				}
+
+				if (!dirty.load()) {
+					continue;
+				}
+
+				lock.unlock();
+				SaveImpl(true);
+				logger::info("Config: settings auto-saved");
+				lock.lock();
+			}
+		}
+	}
+
+	void StartAutoSaveWorker()
+	{
+		std::call_once(g_autoSaveOnce, []() {
+			{
+				std::lock_guard lock(g_autoSaveMutex);
+				g_autoSaveStopping = false;
+				g_autoSaveThread = new std::thread(AutoSaveLoop);
+			}
+			std::atexit(Shutdown);
+		});
+	}
+
+	void Shutdown()
+	{
+		std::thread* worker = nullptr;
+		{
+			std::lock_guard lock(g_autoSaveMutex);
+			g_autoSaveStopping = true;
+			worker = g_autoSaveThread;
+			g_autoSaveThread = nullptr;
+		}
+		g_autoSaveCv.notify_all();
+		if (worker) {
+			if (worker->joinable()) {
+				worker->join();
+			}
+			delete worker;
+		}
+		if (dirty.load()) {
+			SaveImpl(true);
+			logger::info("Config: flushed pending settings on shutdown");
 		}
 	}
 
@@ -1112,12 +1230,13 @@ namespace Config
 
 	std::string HotkeyName(const Hotkey& a_hotkey)
 	{
-		if (a_hotkey.key1 == 0) {
+		const auto hk = ReadHotkey(a_hotkey);
+		if (hk.key1 == 0) {
 			return "Unbound";
 		}
-		if (a_hotkey.key2 == 0) {
-			return KeyName(a_hotkey.key1);
+		if (hk.key2 == 0) {
+			return KeyName(hk.key1);
 		}
-		return KeyName(a_hotkey.key1) + " + " + KeyName(a_hotkey.key2);
+		return KeyName(hk.key1) + " + " + KeyName(hk.key2);
 	}
 }

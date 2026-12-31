@@ -54,6 +54,7 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
 - AMD FidelityFX SDK 2.4 runtime DLLs ship in `SKSE/Plugins/FSR4Standalone/`. On RX 6000 (RDNA 2) FSR 4.1.2
   needs Adrenalin 26.10.1 or newer; otherwise the runtime falls back to FSR 3.1.
 - Settings: `SKSE/Plugins/FSR4Standalone.ini`, or the in-game page in SKSE Menu Framework (optional). Every save also writes a backup copy to `FSR4Standalone_settings.ini` in your SKSE log folder (`Documents\My Games\Skyrim Special Edition\SKSE\`) so your settings survive mod updates; delete that backup copy before reinstalling if you want a clean reset to defaults (deleting only `FSR4Standalone.ini` will restore your saved settings from the backup on the next start).
+  > **Note on Manual INI Edits:** `FSR4Standalone.ini` is wrapped in `SLOP_INI_BEGIN` and `SLOP_INI_END` marker lines to protect against truncated saves—do not remove them. If the closing marker is missing or the file is cut off, the plugin automatically restores your last backup and saves the damaged file as `FSR4Standalone_corrupt.ini` in the SKSE log folder.
 - Frame generation needs borderless/windowed mode and 120 Hz+ (or AllowBelow120Hz=true).
 - Frame generation switches itself off when another frame generator is installed (ENB Frame Generation,
   DynamicShaderFrameGen, PureDark Upscaler, OptiScaler, Community/Open/Bottled Shaders frame generation).

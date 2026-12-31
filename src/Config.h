@@ -199,11 +199,19 @@ namespace Config
 	};
 	const StartupValues& Startup();
 
-	// Menu edits mark the settings dirty; they are written ~500 ms after the last edit, on close, or by hotkeys.
+	// Menu, ENB widget, and hotkey edits mark the settings dirty; a core background worker writes
+	// them ~500 ms after the last edit (works with or without SKSE Menu Framework), and any pending
+	// save is flushed synchronously on clean shutdown.
 	inline std::atomic<bool> dirty{ false };
 	inline std::atomic<std::uint64_t> lastEditMs{ 0 };
 	inline std::atomic<bool> saveFailed{ false };
 	void MarkDirty();
+	void StartAutoSaveWorker();
+	void Shutdown();
+
+	// Thread-safe accessors for Hotkey bindings (shared between input, menu, and background save threads).
+	Hotkey ReadHotkey(const Hotkey& a_hotkey);
+	void WriteHotkey(Hotkey& a_hotkey, std::uint32_t a_key1, std::uint32_t a_key2);
 
 	// Set when the user changes upscalerVersion; the core recreates its context and clears it.
 	inline std::atomic<bool> upscalerVersionDirty{ false };

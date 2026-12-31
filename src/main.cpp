@@ -433,6 +433,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	}
 
 	Config::Load();
+	Config::StartAutoSaveWorker();
 	if (Config::Get().spoofNvidia.load())
 		Spoof::Install();
 	if (!OptiScalerBridge::WillActivate()) {
