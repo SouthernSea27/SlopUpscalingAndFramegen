@@ -38,6 +38,9 @@ namespace OptiScalerBridge
 	// Called if SwapChain::Create() fails after OptiScaler was already loaded.
 	void NotifySwapChainFailed();
 
+	// True if OptiScaler.ini had [FSR] FsrAgilitySDKUpgrade=true (or 1) at startup inspection.
+	bool IsAgilityUpgradeEnabled();
+
 	// Human-readable status for the menu and logs.
 	std::string StatusText();
 }

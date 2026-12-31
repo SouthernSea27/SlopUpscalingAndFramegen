@@ -37,6 +37,8 @@ namespace OptiScalerIni
 		std::vector<RawLine> g_lines;
 		std::vector<Entry> g_entries;
 		std::vector<Section> g_sections;
+		bool g_sessionInitialCaptured = false;
+		std::unordered_map<std::string, std::string> g_sessionInitialValues;
 
 		std::wstring ExeDirectory()
 		{
@@ -292,6 +294,14 @@ namespace OptiScalerIni
 		}
 
 		RebuildSections();
+		if (!g_sessionInitialCaptured) {
+			g_sessionInitialValues.clear();
+			for (const auto& e : g_entries) {
+				if (e.isLastOccurrence)
+					g_sessionInitialValues[e.sectionLower + '\0' + e.keyLower] = e.value;
+			}
+			g_sessionInitialCaptured = true;
+		}
 		g_loaded = true;
 		return true;
 	}
@@ -479,6 +489,193 @@ namespace OptiScalerIni
 		g_lastError.clear();
 		logger::info("[OptiScalerIni] Saved {}", g_iniPathUtf8);
 		return SaveResult::kOk;
+	}
+
+	bool DiffersFromStartup(const Entry& a_entry)
+	{
+		if (!g_sessionInitialCaptured)
+			return false;
+		const std::string fullKey = a_entry.sectionLower + '\0' + a_entry.keyLower;
+		const auto it = g_sessionInitialValues.find(fullKey);
+		if (it == g_sessionInitialValues.end())
+			return true;
+		return a_entry.value != it->second;
+	}
+
+	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
+		std::string* a_outError)
+	{
+		const std::wstring iniPathW = !g_iniPathW.empty() ? g_iniPathW : (ExeDirectory() + L"Data\\OptiScaler\\OptiScaler.ini");
+		std::error_code ec;
+		if (!std::filesystem::exists(iniPathW, ec)) {
+			if (a_outError)
+				*a_outError = "Data\\OptiScaler\\OptiScaler.ini not found";
+			return false;
+		}
+
+		// Remember whether the file on disk matched our last loaded state before we modify it.
+		bool matchedLoadedState = false;
+		if (g_loaded) {
+			const auto curSize = std::filesystem::file_size(iniPathW, ec);
+			const auto curMtime = std::filesystem::last_write_time(iniPathW, ec);
+			matchedLoadedState = !ec && curSize == g_loadedSize && curMtime == g_loadedMtime;
+		}
+
+		std::ifstream in{ std::filesystem::path(iniPathW), std::ios::binary };
+		if (!in.is_open()) {
+			if (a_outError)
+				*a_outError = "Could not open OptiScaler.ini";
+			return false;
+		}
+		std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		in.close();
+
+		bool hasBom = false;
+		std::size_t pos = 0;
+		if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+		    static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
+			hasBom = true;
+			pos = 3;
+		}
+
+		std::vector<RawLine> lines;
+		while (pos < raw.size()) {
+			const std::size_t nl = raw.find('\n', pos);
+			RawLine rl;
+			if (nl == std::string::npos) {
+				rl.text = raw.substr(pos);
+				rl.eol = "";
+				pos = raw.size();
+			} else if (nl > pos && raw[nl - 1] == '\r') {
+				rl.text = raw.substr(pos, nl - pos - 1);
+				rl.eol = "\r\n";
+				pos = nl + 1;
+			} else {
+				rl.text = raw.substr(pos, nl - pos);
+				rl.eol = "\n";
+				pos = nl + 1;
+			}
+			lines.push_back(std::move(rl));
+		}
+
+		const std::string secL = Lower(a_section);
+		const std::string keyL = Lower(a_key);
+		std::string curSecL;
+		std::size_t lastMatchIdx = std::string::npos;
+		bool foundSec = false;
+		std::size_t secEndIdx = lines.size();
+
+		for (std::size_t i = 0; i < lines.size(); ++i) {
+			auto& rl = lines[i];
+			const std::string trimmed = Trim(rl.text);
+			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
+				continue;
+			if (trimmed.front() == '[' && trimmed.back() == ']') {
+				if (foundSec && secEndIdx == lines.size())
+					secEndIdx = i;
+				curSecL = Lower(Trim(trimmed.substr(1, trimmed.size() - 2)));
+				if (curSecL == secL)
+					foundSec = true;
+				continue;
+			}
+			const std::size_t eq = rl.text.find('=');
+			if (eq == std::string::npos || curSecL != secL)
+				continue;
+			const std::string k = Lower(Trim(rl.text.substr(0, eq)));
+			if (k != keyL)
+				continue;
+
+			const std::string rhs = rl.text.substr(eq + 1);
+			std::size_t valStart = 0;
+			while (valStart < rhs.size() && (rhs[valStart] == ' ' || rhs[valStart] == '\t'))
+				++valStart;
+			const std::size_t semi = rhs.find(';', valStart);
+			const std::string valPortion = semi == std::string::npos ? rhs.substr(valStart) : rhs.substr(valStart, semi - valStart);
+			std::size_t valEnd = valPortion.size();
+			while (valEnd > 0 && (valPortion[valEnd - 1] == ' ' || valPortion[valEnd - 1] == '\t'))
+				--valEnd;
+
+			rl.isKv = true;
+			rl.prefix = rl.text.substr(0, eq + 1) + rhs.substr(0, valStart);
+			rl.suffix = valPortion.substr(valEnd) + (semi == std::string::npos ? std::string() : rhs.substr(semi));
+			lastMatchIdx = i;
+		}
+
+		if (lastMatchIdx != std::string::npos) {
+			auto& rl = lines[lastMatchIdx];
+			rl.text = rl.prefix + a_value + rl.suffix;
+		} else {
+			const std::string eol = (!lines.empty() && !lines[0].eol.empty()) ? lines[0].eol : "\r\n";
+			std::size_t insertPos = secEndIdx;
+			if (!foundSec) {
+				if (!lines.empty() && lines.back().eol.empty())
+					lines.back().eol = eol;
+				lines.push_back({ std::format("[{}]", a_section), eol, false, {}, {} });
+				insertPos = lines.size();
+			} else {
+				while (insertPos > 0) {
+					const std::string prev = Trim(lines[insertPos - 1].text);
+					if (prev.empty() || prev[0] == ';' || prev[0] == '#')
+						--insertPos;
+					else
+						break;
+				}
+				if (insertPos > 0 && lines[insertPos - 1].eol.empty())
+					lines[insertPos - 1].eol = eol;
+			}
+			RawLine rl;
+			rl.text = std::format("{}={}", a_key, a_value);
+			rl.eol = eol;
+			rl.isKv = true;
+			rl.prefix = std::format("{}=", a_key);
+			lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(rl));
+		}
+
+		// Preserve the pristine original in OptiScaler.ini.bak (never overwrite an existing .bak).
+		const std::wstring bakPath = iniPathW + L".bak";
+		if (!std::filesystem::exists(bakPath, ec)) {
+			std::filesystem::copy_file(iniPathW, bakPath, std::filesystem::copy_options::none, ec);
+		}
+
+		std::string buf;
+		if (hasBom)
+			buf.append("\xEF\xBB\xBF", 3);
+		for (const auto& rl : lines) {
+			buf += rl.text;
+			buf += rl.eol;
+		}
+
+		std::ofstream out{ std::filesystem::path(iniPathW), std::ios::binary | std::ios::trunc };
+		if (!out.is_open()) {
+			if (a_outError)
+				*a_outError = "Could not open OptiScaler.ini for writing";
+			return false;
+		}
+		out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+		out.flush();
+		const bool ok = out.good();
+		out.close();
+		if (!ok) {
+			if (a_outError)
+				*a_outError = "Write error while saving OptiScaler.ini";
+			return false;
+		}
+
+		if (g_loaded) {
+			SetValue(a_section, a_key, a_value);
+			if (auto* e = Find(a_section, a_key)) {
+				e->originalValue = a_value;
+				if (e->lineIndex < g_lines.size() && g_lines[e->lineIndex].isKv)
+					g_lines[e->lineIndex].text = g_lines[e->lineIndex].prefix + e->value + g_lines[e->lineIndex].suffix;
+			}
+			if (matchedLoadedState) {
+				g_loadedSize = static_cast<std::uint64_t>(buf.size());
+				g_loadedMtime = std::filesystem::last_write_time(iniPathW, ec);
+			}
+		}
+		g_savedThisSession = true;
+		logger::info("[OptiScalerIni] Updated [{}] {}={} on disk", a_section, a_key, a_value);
+		return true;
 	}
 
 	std::vector<EnumChoice> EnumChoicesFor(const Entry& a_entry)

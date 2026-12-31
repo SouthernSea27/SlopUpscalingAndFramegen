@@ -19,7 +19,7 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
 - **OptiScaler / DLSS-NR-on-AMD** (optional compatibility with GPU spoofing)
 
 - Upscalers (switch live): AMD FSR 4 (FSR 3.1 fallback), Intel XeSS 3 (works in both ENB and Non-ENB), NVIDIA DLSS / DLAA (Non-ENB).
-- Frame generators (FSR FG <-> XeFG switch live; DLSS-G needs a restart the first time): AMD FSR FG (+Anti-Lag 2), Intel XeFG (+XeLL), NVIDIA DLSS-G incl. multi-frame (+Reflex).
+- Frame generators (FSR FG <-> XeFG switch live; DLSS-G needs a restart the first time): AMD FSR FG (+Anti-Lag 2, with live `AsyncCompute` toggle on the General tab), Intel XeFG (+XeLL), NVIDIA DLSS-G incl. multi-frame (+Reflex).
 - NVIDIA DLSS 5 Neural Rendering (optional; supply nvngx_dlssnr.dll 310.8.x/310.9.x yourself).
 - Performance overlay (rendered as an SKSE Menu Framework HUD widget when SMF is installed, with a D3D11 fallback) with individually toggleable items (version, real/shown FPS, frame time, 1% low,
   frame-time graph, upscaler, frame generator state, low latency, GPU, VRAM, CPU, RAM), conflicting-mod list,
@@ -53,7 +53,7 @@ SKSE plugin targeting **Skyrim SE 1.5.97** and **Skyrim AE 1.6.x (up to 1.6.1170
 
 - AMD FidelityFX SDK 2.4 runtime DLLs ship in `SKSE/Plugins/FSR4Standalone/`. On RX 6000 (RDNA 2) FSR 4.1.2
   needs Adrenalin 26.10.1 or newer; otherwise the runtime falls back to FSR 3.1.
-- Settings: `SKSE/Plugins/FSR4Standalone.ini`, or the in-game page in SKSE Menu Framework (optional).
+- Settings: `SKSE/Plugins/FSR4Standalone.ini`, or the in-game page in SKSE Menu Framework (optional). Every save also writes a backup copy to `FSR4Standalone_settings.ini` in your SKSE log folder (`Documents\My Games\Skyrim Special Edition\SKSE\`) so your settings survive mod updates; delete that backup copy before reinstalling if you want a clean reset to defaults.
 - Frame generation needs borderless/windowed mode and 120 Hz+ (or AllowBelow120Hz=true).
 - Frame generation switches itself off when another frame generator is installed (ENB Frame Generation,
   DynamicShaderFrameGen, PureDark Upscaler, OptiScaler, Community/Open/Bottled Shaders frame generation).

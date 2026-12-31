@@ -232,7 +232,7 @@ namespace Backends
 				ffx::ConfigureDescFrameGeneration config{};
 				config.swapChain = swapChain();
 				config.frameGenerationEnabled = p.generate;
-				config.allowAsyncWorkloads = true;
+				config.allowAsyncWorkloads = Config::Get().frameGenerationAsync.load(std::memory_order_relaxed);
 				config.onlyPresentGenerated = false;
 				config.flags = 0;
 				config.frameID = p.frameID;

@@ -2,6 +2,7 @@
 #include "Diagnostics.h"
 #include "Upscaler.h"
 #include "Interop.h"
+#include "OptiScalerBridge.h"
 #include "OptiScalerIni.h"
 
 #include "SKSEMenuFramework.h"
@@ -147,6 +148,42 @@ namespace Menu
 
 		// NVIDIA features need an NVIDIA GPU, or the spoof (experimental, with a DLSS-on-AMD layer).
 		bool NvidiaUsable(const StatusCopy& a_st) { return a_st.vendor == kVendorNvidia || Config::Get().spoofNvidia.load(); }
+
+		std::string LowerStr(std::string a_s)
+		{
+			std::ranges::transform(a_s, a_s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return a_s;
+		}
+
+		void EnsureOptiIniLoaded()
+		{
+			static bool initTried = false;
+			if (!initTried) {
+				initTried = true;
+				OptiScalerIni::Load();
+			}
+		}
+
+		bool IsOptiAgilityOn()
+		{
+			if (OptiScalerIni::IsLoaded()) {
+				if (const auto* e = OptiScalerIni::Find("FSR", "FsrAgilitySDKUpgrade")) {
+					const auto v = LowerStr(e->value);
+					return v == "true" || v == "1";
+				}
+				return false;
+			}
+			return OptiScalerBridge::IsAgilityUpgradeEnabled();
+		}
+
+		const char* RatioOverrideNote(const StatusCopy& a_st)
+		{
+			if (a_st.enb)
+				return "No effect with ENB. Use Quality in the General tab, then restart.";
+			if (Config::Get().upscalerBackend.load() == 0)
+				return "Restart to apply from here. OptiScaler's own menu applies it live.";
+			return "No effect with this upscaler. Use Quality in the General tab.";
+		}
 
 		void RestartTag(bool a_restart)
 		{
@@ -411,6 +448,8 @@ namespace Menu
 			}
 			if (!a_st.notes.empty())
 				issues.push_back({ a_st.notes, TabId::kAdvanced });
+			if ((s.optiScaler.load() || a_st.optiScalerLoaded) && IsOptiAgilityOn())
+				issues.push_back({ "Agility SDK Upgrade is on. It can stop D3D12 from starting in Skyrim. Set it to false, save and restart.", TabId::kOptiScaler });
 			if (Config::saveFailed.load())
 				issues.push_back({ "Could not save FSR4Standalone.ini (check file permissions or read-only flag).", std::nullopt });
 
@@ -671,6 +710,62 @@ namespace Menu
 						ImGui::EndCombo();
 					}
 					Tip("Total frames displayed per real rendered frame (2x = 1 generated, 3x = 2, 4x = 3).");
+				}
+			}
+
+			// ---- 4b. Async compute (FSR FG) ---------------------------------------------------
+			{
+				const bool optiOwnsFg = a_st.optiScalerLoaded && (a_st.optiScalerFgActive || !a_st.optiScalerFeedFsrFg);
+				if (optiOwnsFg) {
+					if (!OptiScalerIni::IsLoaded()) {
+						bool v = false;
+						ImGui::BeginDisabled();
+						ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v);
+						Hint("OptiScaler.ini could not be read.");
+						RestartTag(true);
+						ImGui::EndDisabled();
+					} else {
+						const auto* fgOutEntry = OptiScalerIni::Find("FrameGen", "FGOutput");
+						const auto* fgEnEntry = OptiScalerIni::Find("FrameGen", "Enabled");
+						const std::string fgOut = fgOutEntry ? LowerStr(fgOutEntry->value) : std::string("auto");
+						const std::string fgEn = fgEnEntry ? LowerStr(fgEnEntry->value) : std::string("auto");
+						const bool optiFsrFg = (fgOut == "fsrfg") && (fgEn != "false" && fgEn != "0");
+
+						if (optiFsrFg) {
+							const auto* asyncEntry = OptiScalerIni::Find("FSRFG", "AllowAsync");
+							const std::string asyncVal = asyncEntry ? LowerStr(asyncEntry->value) : std::string("auto");
+							bool v = (asyncVal == "true" || asyncVal == "1");
+							if (ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v)) {
+								std::string err;
+								if (!OptiScalerIni::WriteSingleKeyOnDisk("FSRFG", "AllowAsync", v ? "true" : "false", &err))
+									logger::warn("[Menu] Could not update [FSRFG] AllowAsync in OptiScaler.ini: {}", err);
+							}
+							Hint("Runs frame generation alongside rendering on the GPU. Usually smoother. Turn off if you see stutter, flicker or crashes.\nEdits [FSRFG] AllowAsync in OptiScaler.ini (auto = off). Restart Skyrim to apply.");
+							RestartTag(true);
+						} else {
+							bool v = false;
+							const std::string why = (fgOut == "xefg")
+							                            ? "Only applies to FSR FG (OptiScaler FG Output is set to XeFG)."
+							                            : "Only applies when OptiScaler FG Output is set to fsrfg.";
+							ImGui::BeginDisabled();
+							ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v);
+							Hint(why.c_str());
+							RestartTag(true);
+							ImGui::EndDisabled();
+						}
+					}
+				} else {
+					const bool fgOn = a_st.proxyActive && s.frameGeneration.load();
+					const bool isFsrFg = a_st.optiScalerFeedFsrFg || s.frameGenBackend.load() == 0;
+					const bool canAsync = fgOn && isFsrFg;
+					const char* asyncTip = !fgOn
+					                           ? "Enable AMD FSR frame generation to use async compute."
+					                           : (!isFsrFg
+					                                  ? "Only affects AMD FSR frame generation (not used by XeFG or DLSS-G)."
+					                                  : "Runs frame generation alongside rendering on the GPU. Usually smoother. Turn off if you see stutter, flicker or crashes.");
+					ImGui::BeginDisabled(!canAsync);
+					BoolRow("Async compute", s.frameGenerationAsync, false, asyncTip);
+					ImGui::EndDisabled();
 				}
 			}
 
@@ -1281,7 +1376,14 @@ namespace Menu
 				if (ImGui::SmallButton(std::format("auto##rst_{}_{}", a_idx, a_idSuffix).c_str()))
 					e.value = "auto";
 			}
-			if (changed) {
+			const bool restartNeeded = OptiScalerIni::DiffersFromStartup(e);
+			if (changed && restartNeeded) {
+				ImGui::SameLine();
+				ImGui::TextColored(kYellow, "* [restart]");
+			} else if (restartNeeded) {
+				ImGui::SameLine();
+				ImGui::TextColored(kYellow, "[restart]");
+			} else if (changed) {
 				ImGui::SameLine();
 				ImGui::TextColored(kYellow, "*");
 			}
@@ -1294,7 +1396,6 @@ namespace Menu
 		void RenderOptiScalerTab(const StatusCopy& a_st)
 		{
 			auto& s = Config::Get();
-			static bool initTried = false;
 			static bool externalConflict = false;
 			static std::string saveMsg;
 			static bool saveMsgErr = false;
@@ -1307,10 +1408,7 @@ namespace Menu
 				capturingIdx = -1;  // menu closed or tab switched away (e.g. via Esc)
 			lastDrawMs = nowMs;
 
-			if (!initTried) {
-				initTried = true;
-				OptiScalerIni::Load();
-			}
+			EnsureOptiIniLoaded();
 
 			// ---- Compact OptiScaler table & spacing styling (outer dark canvas is in RenderSettings)
 			ImGui::PushStyleColor(ImGuiCol_TableRowBg, ImVec4{ 0.08f, 0.08f, 0.11f, 0.55f });
@@ -1363,7 +1461,7 @@ namespace Menu
 					Hint("Sets Skyrim-safe defaults:\n"
 					     "  [Upscalers] Dx12Upscaler=fsr31 (AMD/Intel; left unchanged on NVIDIA or unknown GPU)\n"
 					     "  [FrameGen] Enabled=true, FGInput=fsrfg, FGOutput=fsrfg\n"
-					     "  [FSRFG] AllowAsync=false, FramePacingTuning=false\n"
+					     "  [FSRFG] FramePacingTuning=false\n"
 					     "  [FSR] FsrAgilitySDKUpgrade=false\n"
 					     "  [Menu] OverlayMenu=true\n"
 					     "  [Hotfix] ManualInputPolling=true\n"
@@ -1374,7 +1472,7 @@ namespace Menu
 						const auto r = OptiScalerIni::Save(false);
 						if (r == OptiScalerIni::SaveResult::kOk) {
 							externalConflict = false;
-							saveMsg = "Saved OptiScaler.ini - restart Skyrim to apply changes.";
+							saveMsg = "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.";
 							saveMsgErr = false;
 						} else if (r == OptiScalerIni::SaveResult::kChangedOnDisk) {
 							externalConflict = true;
@@ -1395,6 +1493,9 @@ namespace Menu
 					}
 					ImGui::TextColored(kGrey, "File: %s", OptiScalerIni::ResolvedPath().c_str());
 
+					if ((s.optiScaler.load() || a_st.optiScalerLoaded) && IsOptiAgilityOn())
+						ImGui::TextColored(kYellow, "Agility SDK Upgrade is on. It can stop D3D12 from starting in Skyrim. Set it to false, save and restart.");
+
 					if (OptiScalerIni::HasDualIni())
 						ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
 
@@ -1403,7 +1504,7 @@ namespace Menu
 						if (ImGui::Button("Overwrite Disk File")) {
 							if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
 								externalConflict = false;
-								saveMsg = "Overwrote OptiScaler.ini - restart Skyrim to apply changes.";
+								saveMsg = "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.";
 								saveMsgErr = false;
 							} else {
 								saveMsg = OptiScalerIni::LastError();
@@ -1425,7 +1526,7 @@ namespace Menu
 					else if (dirty)
 						ImGui::TextColored(kYellow, "Unsaved edits to OptiScaler.ini (changes take effect after restarting Skyrim).");
 					else if (OptiScalerIni::SavedThisSession())
-						ImGui::TextColored(kYellow, "OptiScaler.ini saved this session - restart Skyrim to apply.");
+						ImGui::TextColored(kYellow, "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.");
 
 					SubNote("Edits Data\\OptiScaler\\OptiScaler.ini (hover any field for its INI key and description). Click Save, then restart Skyrim.");
 
@@ -1448,11 +1549,12 @@ namespace Menu
 						drawKey("Upscalers", "Dx12Upscaler", "Output Upscaler", "DX12 upscaler backend (fsr31 also handles FSR 4; auto = xess).");
 						drawKey("FSR", "Fsr4Update", "FSR 4 Upgrade", "Updates FSR 3.X to FSR 4 (auto = true on RDNA2/3/4).");
 						drawKey("FSR", "UpscalerIndex", "FSR Backend Version", "0 = FSR 4.0.2, 1 = FSR 3.1.5, 2 = FSR 2.3.4 (auto depends on GPU).");
-						drawKey("FSR", "Fsr4Preset", "FSR 4 Model", "Picks FSR 4's internal model. Does not change render resolution - use Quality in the General tab for that. auto = matches the current resolution.");
+						drawKey("FSR", "Fsr4Preset", "FSR4 Preset", "Only changes FSR 4's model, not the resolution. Restart to apply from here. auto = matches the current resolution.");
+						SubNote("Only changes FSR 4's model, not the resolution. Restart to apply from here.");
 
 						ImGui::SeparatorText("Sharpness & RCAS");
 						drawKey("Sharpness", "OverrideSharpness", "Override Sharpness", "Overrides the game's sharpness parameter with the fixed value below.");
-						drawKey("Sharpness", "Sharpness", "Sharpness Amount", "Sharpening strength (0.0 - 1.0, or up to 1.3 with RCAS; auto = 0.3).");
+						drawKey("Sharpness", "Sharpness", "Sharpness Amount", "Sharpening strength (0.0 - 1.0, or up to 1.3 with RCAS; auto = 0.4).");
 						drawKey("CAS", "Enabled", "Enable RCAS", "Enables RCAS sharpening.");
 
 						// Right column: Frame Generation, Overlay & Hotkeys
@@ -1481,7 +1583,7 @@ namespace Menu
 							// Left column: FSR & Sharpening Extras, Output Scaling
 							ImGui::TableSetColumnIndex(0);
 							ImGui::SeparatorText("FSR & Sharpening Extras");
-							drawKey("FSR", "Fsr4ForceEnableInt8", "Force FSR 4 INT8", "Forces INT8 model (0 = off, 1 = INT8, 2 = INT8 RDNA2, 3 = INT8 Lite).");
+							drawKey("FSR", "Fsr4ForceEnableInt8", "FSR4 Model", "Selects FSR 4 INT8 model (0 = off, 1 = INT8, 2 = INT8 RDNA2, 3 = INT8 Lite).");
 							drawKey("FSR", "FsrAgilitySDKUpgrade", "Agility SDK Upgrade", "Keep false in Skyrim; true makes D3D12 init fail (0x887E0003).");
 							drawKey("CAS", "MotionSharpnessEnabled", "Motion Sharpness", "Adds or removes sharpening by motion length (see MotionSharpness; auto = +0.4 adds).");
 							drawKey("CAS", "UseDepthAwareSharpen", "Depth-Aware Sharpen", "Reduces sharpening across object boundaries; applies more to distant objects (max 1.0).");
@@ -1544,13 +1646,17 @@ namespace Menu
 							if (filtering)
 								ImGui::SetNextItemOpen(true, ImGuiCond_Always);
 							if (ImGui::CollapsingHeader(std::format("[{}] ({})##optisec", sec.name, matched.size()).c_str())) {
+								const bool isRatioSec = (sec.nameLower == "upscaleratio" || sec.nameLower == "qualityoverrides");
+								const char* ratioNote = isRatioSec ? RatioOverrideNote(a_st) : nullptr;
+								if (ratioNote)
+									SubNote(ratioNote);
 								if (ImGui::BeginTable(std::format("##optisecTbl_{}", sec.name).c_str(), 2,
 									ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg)) {
 									for (std::size_t i = 0; i < matched.size(); ++i) {
 										if ((i % 2) == 0)
 											ImGui::TableNextRow();
 										ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
-										RenderOptiScalerEntry(matched[i], "all", capturingIdx, 152.0f);
+										RenderOptiScalerEntry(matched[i], "all", capturingIdx, 152.0f, nullptr, ratioNote);
 									}
 									ImGui::EndTable();
 								}
@@ -1607,6 +1713,9 @@ namespace Menu
 					GuideEntry("Frame generation (Off / FSR FG / XeFG / DLSS-G)",
 						"Inserts generated frames between real rendered frames for smoother motion. Requires borderless/windowed mode. "
 						"AMD FSR FG works on any GPU (2x); Intel XeFG is best on Intel Arc; NVIDIA DLSS-G is for RTX 40/50 GPUs and needs a restart the first time.");
+					GuideEntry("Async compute",
+						"Runs FSR frame generation alongside rendering on the GPU (default on). Usually smoother; turn off if you see stutter, flicker or crashes. "
+						"Only affects AMD FSR FG (greyed out for XeFG and DLSS-G). While OptiScaler makes the frames with FSR FG, the same row edits OptiScaler's [FSRFG] AllowAsync and requires a restart.");
 					GuideEntry("Multiplier (2x / 3x / 4x)",
 						"Total frames displayed per real frame (2x = 1 generated frame, 3x = 2, 4x = 3). FSR FG is always 2x; XeFG and DLSS-G can go higher if supported.");
 					GuideEntry("FPS limit (Off / Match display / Custom)",
@@ -1639,6 +1748,20 @@ namespace Menu
 					GuideEntry("Diagnostics & Developer debugging",
 						"Detailed Status shows live pipeline info. Use 'Export diagnostics' for bug reports. "
 						"Developer debugging tools are strictly for bug hunting - leave at default.");
+				}
+
+				if (ImGui::CollapsingHeader("OptiScaler")) {
+					GuideEntry("When OptiScaler changes apply",
+						"Edits made in Slop's OptiScaler tab write to Data\\OptiScaler\\OptiScaler.ini and apply after Save and a Skyrim restart. "
+						"Do not click Save Settings in OptiScaler's own menu before restarting, or your edits from Slop will be overwritten.");
+					GuideEntry("FSR4 Preset",
+						"Only changes FSR 4's model, never the render resolution. Applies at once in OptiScaler's own menu; applies after Save and restart from Slop's tab.");
+					GuideEntry("Upscale Ratio Override",
+						"Without ENB and with AMD FSR as Slop's upscaler: applies live (~0.5 s) in OptiScaler's own menu, or after Save and restart from Slop's tab. "
+						"Without ENB and with XeSS or DLSS: no effect (use Quality in the General tab). "
+						"With ENB: no effect even after a restart (use Quality in the General tab, then restart).");
+					GuideEntry("Agility SDK Upgrade",
+						"Keep [FSR] FsrAgilitySDKUpgrade=false in Skyrim. Turning it on can prevent D3D12 from starting.");
 				}
 			}
 			ImGui::EndChild();
@@ -1881,6 +2004,7 @@ namespace Menu
 		void __stdcall RenderSettings()
 		{
 			Touch();
+			EnsureOptiIniLoaded();
 			const auto st = CopyStatus();
 			ScopedSlopDarkTheme theme;
 

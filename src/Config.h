@@ -47,6 +47,7 @@ namespace Config
 
 		// Frame generation.
 		std::atomic<bool> frameGeneration{ true };
+		std::atomic<bool> frameGenerationAsync{ true };        // FSR FG async compute workloads (live)
 		std::atomic<bool> frameGenerationLowRefresh{ false };  // allow FG below 120 Hz (live)
 		std::atomic<bool> frameGenerationInMenus{ true };
 		std::atomic<bool> frameGenerationInLoading{ true };    // allow FG in loading screens (live)

@@ -176,6 +176,8 @@ namespace Config
 			} else if (sec == "framegeneration") {
 				if (key == "enabled") {
 					s.frameGeneration = ParseBool(a_value, s.frameGeneration);
+				} else if (key == "asynccompute") {
+					s.frameGenerationAsync = ParseBool(a_value, s.frameGenerationAsync);
 				} else if (key == "allowinmenus") {
 					s.frameGenerationInMenus = ParseBool(a_value, s.frameGenerationInMenus);
 				} else if (key == "allowinloadingscreens") {
@@ -241,6 +243,49 @@ namespace Config
 				}
 			}
 		}
+
+		std::optional<std::filesystem::path> BackupIniPath()
+		{
+			auto dir = SKSE::log::log_directory();
+			if (!dir)
+				return std::nullopt;
+			return *dir / "FSR4Standalone_settings.ini";
+		}
+
+		bool LoadFile(const std::filesystem::path& a_path, Settings& a_s, bool* a_freshInstall = nullptr)
+		{
+			std::ifstream in(a_path);
+			if (!in.is_open())
+				return false;
+
+			std::string section, line;
+			while (std::getline(in, line)) {
+				// Strip comments (';' anywhere, '#' at line start) and whitespace.
+				if (const auto semi = line.find(';'); semi != std::string::npos) {
+					line.erase(semi);
+				}
+				line = Trim(line);
+				if (line.empty() || line[0] == '#') {
+					continue;
+				}
+				if (line.front() == '[' && line.back() == ']') {
+					section = Trim(line.substr(1, line.size() - 2));
+					continue;
+				}
+				const auto eq = line.find('=');
+				if (eq == std::string::npos) {
+					continue;
+				}
+				const auto key = Trim(line.substr(0, eq));
+				const auto val = Trim(line.substr(eq + 1));
+				if (a_freshInstall && Lower(section) == "internal" && Lower(key) == "freshinstall") {
+					*a_freshInstall = ParseBool(val, false);
+					continue;
+				}
+				Apply(a_s, section, key, val);
+			}
+			return true;
+		}
 	}
 
 	Settings& Get()
@@ -299,34 +344,24 @@ namespace Config
 	void Load()
 	{
 		auto& s = Get();
-		std::ifstream in(kIniPath);
-		if (!in.is_open()) {
+		bool freshInstall = false;
+		if (!LoadFile(kIniPath, s, &freshInstall)) {
 			logger::info("Config: {} not found, writing defaults", kIniPath);
 			Save();
 			CaptureStartup();
 			return;
 		}
 
-		std::string section, line;
-		while (std::getline(in, line)) {
-			// Strip comments (';' anywhere, '#' at line start) and whitespace.
-			if (const auto semi = line.find(';'); semi != std::string::npos) {
-				line.erase(semi);
+		if (freshInstall) {
+			if (const auto backup = BackupIniPath(); backup) {
+				std::error_code ec;
+				if (std::filesystem::exists(*backup, ec) && LoadFile(*backup, s, nullptr)) {
+					logger::info("Config: restored settings from {} after mod update", backup->string());
+					Save();
+				}
 			}
-			line = Trim(line);
-			if (line.empty() || line[0] == '#') {
-				continue;
-			}
-			if (line.front() == '[' && line.back() == ']') {
-				section = Trim(line.substr(1, line.size() - 2));
-				continue;
-			}
-			const auto eq = line.find('=');
-			if (eq == std::string::npos) {
-				continue;
-			}
-			Apply(s, section, Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)));
 		}
+
 		logger::info("Config: loaded {}", kIniPath);
 		CaptureStartup();
 	}
@@ -401,6 +436,9 @@ namespace Config
 		  << "[FrameGeneration]\n"
 		  << "; Generate extra frames (needs the D3D12 swap chain, i.e. borderless/windowed).\n"
 		  << "Enabled=" << b(s.frameGeneration) << "\n"
+		  << "; Run FSR frame generation on an async compute queue alongside rendering. Usually smoother;\n"
+		  << "; turn off if you see stutter, flicker or crashes. Live.\n"
+		  << "AsyncCompute=" << b(s.frameGenerationAsync) << "\n"
 		  << "; Keep generating frames while a game menu is open (menus that stop the 3D scene are\n"
 		  << "; interpolated without motion vectors). Live.\n"
 		  << "AllowInMenus=" << b(s.frameGenerationInMenus) << "\n"
@@ -491,6 +529,20 @@ namespace Config
 			return;
 		}
 		saveFailed = false;
+
+		if (const auto backup = BackupIniPath(); backup) {
+			std::error_code bec;
+			std::filesystem::create_directories(backup->parent_path(), bec);
+			std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
+			if (bout.is_open()) {
+				bout << content;
+				bout.flush();
+				if (!bout.good())
+					logger::warn("Config: failed to write settings backup {}", backup->string());
+			} else {
+				logger::warn("Config: could not open settings backup {}", backup->string());
+			}
+		}
 	}
 
 	std::string KeyName(std::uint32_t a_code)

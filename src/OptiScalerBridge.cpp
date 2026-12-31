@@ -22,6 +22,7 @@ namespace OptiScalerBridge
 		std::atomic<bool> g_willActivateAtomic{ false };
 		std::atomic<bool> g_activeAtomic{ false };
 		std::atomic<bool> g_feedFsrFgAtomic{ false };
+		std::atomic<bool> g_iniAgilityUpgrade{ false };
 		bool g_checked = false;
 		bool g_willActivate = false;
 		bool g_loadAttempted = false;
@@ -352,6 +353,7 @@ namespace OptiScalerBridge
 					manualPolling = val;
 			}
 
+			g_iniAgilityUpgrade.store(agilityUpgrade == "true" || agilityUpgrade == "1", std::memory_order_release);
 			if (agilityUpgrade != "false" && agilityUpgrade != "0") {
 				logger::warn("[OptiScaler] OptiScaler.ini has FsrAgilitySDKUpgrade={}; if D3D12 init fails with 0x887E0003, set FsrAgilitySDKUpgrade=false",
 					agilityUpgrade);
@@ -603,11 +605,18 @@ namespace OptiScalerBridge
 		if (!IsActive())
 			return;
 		std::scoped_lock lock(g_mutex);
-		const std::string msg = g_existingFound
-		                            ? "D3D12 setup failed - remove OptiScaler from game folder (see log)"
-		                            : "D3D12 setup failed - disable OptiScaler and restart (see log)";
+		const std::string msg = g_iniAgilityUpgrade.load(std::memory_order_acquire)
+		                            ? "D3D12 setup failed - set Agility SDK Upgrade to false in the OptiScaler tab and restart."
+		                            : (g_existingFound
+		                                   ? "D3D12 setup failed - remove OptiScaler from game folder (see log)"
+		                                   : "D3D12 setup failed - disable OptiScaler and restart (see log)");
 		PublishStatus(true, Config::OptiScalerState::kError, msg);
 		logger::error("[OptiScaler] {}", msg);
+	}
+
+	bool IsAgilityUpgradeEnabled()
+	{
+		return g_iniAgilityUpgrade.load(std::memory_order_acquire);
 	}
 
 	std::string StatusText()

@@ -81,6 +81,14 @@ namespace OptiScalerIni
 	// Returns kChangedOnDisk if the file's mtime or size changed externally since Load() and !a_forceOverwrite.
 	SaveResult Save(bool a_forceOverwrite = false);
 
+	// True if a_entry's current value differs from the value captured on the first Load() of the session.
+	bool DiffersFromStartup(const Entry& a_entry);
+
+	// Updates only [a_section] a_key directly on disk (starting from the current file on disk so unsaved
+	// edits in the OptiScaler tab are neither saved nor lost), then syncs the in-memory entry for that key.
+	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
+		std::string* a_outError = nullptr);
+
 	// Curated enum choices for known OptiScaler 0.9.5 keys (empty if not kEnum).
 	std::vector<EnumChoice> EnumChoicesFor(const Entry& a_entry);
 
