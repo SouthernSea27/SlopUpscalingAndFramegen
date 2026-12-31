@@ -168,7 +168,7 @@ namespace Menu
 		{
 			if (OptiScalerIni::IsLoaded()) {
 				if (const auto* e = OptiScalerIni::Find("FSR", "FsrAgilitySDKUpgrade")) {
-					const auto v = LowerStr(e->value);
+					const auto v = LowerStr(e->originalValue);
 					return v == "true" || v == "1";
 				}
 				return false;
@@ -715,7 +715,8 @@ namespace Menu
 
 			// ---- 4b. Async compute (FSR FG) ---------------------------------------------------
 			{
-				const bool optiOwnsFg = a_st.optiScalerLoaded && (a_st.optiScalerFgActive || !a_st.optiScalerFeedFsrFg);
+				const bool optiFgFromStartup = a_st.optiScalerRoles.find(" + FG (") != std::string::npos;
+				const bool optiOwnsFg = a_st.optiScalerLoaded && (!a_st.optiScalerFeedFsrFg || optiFgFromStartup);
 				if (optiOwnsFg) {
 					if (!OptiScalerIni::IsLoaded()) {
 						bool v = false;
@@ -732,16 +733,28 @@ namespace Menu
 						const bool optiFsrFg = (fgOut == "fsrfg") && (fgEn != "false" && fgEn != "0");
 
 						if (optiFsrFg) {
+							static std::string optiAsyncWriteError;
 							const auto* asyncEntry = OptiScalerIni::Find("FSRFG", "AllowAsync");
 							const std::string asyncVal = asyncEntry ? LowerStr(asyncEntry->value) : std::string("auto");
 							bool v = (asyncVal == "true" || asyncVal == "1");
 							if (ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v)) {
 								std::string err;
-								if (!OptiScalerIni::WriteSingleKeyOnDisk("FSRFG", "AllowAsync", v ? "true" : "false", &err))
-									logger::warn("[Menu] Could not update [FSRFG] AllowAsync in OptiScaler.ini: {}", err);
+								if (!OptiScalerIni::WriteSingleKeyOnDisk("FSRFG", "AllowAsync", v ? "true" : "false", &err)) {
+									optiAsyncWriteError = err.empty()
+									                          ? "Could not write OptiScaler.ini (check permissions or read-only flag)."
+									                          : err;
+									logger::warn("[Menu] Could not update [FSRFG] AllowAsync in OptiScaler.ini: {}", optiAsyncWriteError);
+								} else {
+									optiAsyncWriteError.clear();
+								}
 							}
 							Hint("Runs frame generation alongside rendering on the GPU. Usually smoother. Turn off if you see stutter, flicker or crashes.\nEdits [FSRFG] AllowAsync in OptiScaler.ini (auto = off). Restart Skyrim to apply.");
 							RestartTag(true);
+							if (!optiAsyncWriteError.empty()) {
+								ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+								ImGui::TextWrapped("%s", optiAsyncWriteError.c_str());
+								ImGui::PopStyleColor();
+							}
 						} else {
 							bool v = false;
 							const std::string why = (fgOut == "xefg")

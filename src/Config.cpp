@@ -252,6 +252,46 @@ namespace Config
 			return *dir / "FSR4Standalone_settings.ini";
 		}
 
+		bool ReadFileBytes(const std::filesystem::path& a_path, std::string& a_out)
+		{
+			std::ifstream in(a_path, std::ios::binary);
+			if (!in.is_open())
+				return false;
+			a_out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+			return !in.bad();
+		}
+
+		void RefreshBackupFromCurrentIni()
+		{
+			const auto backup = BackupIniPath();
+			if (!backup)
+				return;
+
+			std::string iniBytes;
+			if (!ReadFileBytes(kIniPath, iniBytes))
+				return;
+
+			std::error_code ec;
+			std::string backupBytes;
+			if (std::filesystem::exists(*backup, ec) && ReadFileBytes(*backup, backupBytes) && backupBytes == iniBytes)
+				return;
+
+			std::filesystem::create_directories(backup->parent_path(), ec);
+			std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
+			if (bout.is_open()) {
+				bout.write(iniBytes.data(), static_cast<std::streamsize>(iniBytes.size()));
+				bout.flush();
+				if (!bout.good())
+					logger::warn("Config: failed to refresh settings backup {}", backup->string());
+				else
+					logger::info("Config: refreshed settings backup {}", backup->string());
+			} else {
+				logger::warn("Config: could not open settings backup {}", backup->string());
+			}
+		}
+
+		void SaveImpl(bool a_writeBackup);
+
 		bool LoadFile(const std::filesystem::path& a_path, Settings& a_s, bool* a_freshInstall = nullptr)
 		{
 			std::ifstream in(a_path);
@@ -347,7 +387,7 @@ namespace Config
 		bool freshInstall = false;
 		if (!LoadFile(kIniPath, s, &freshInstall)) {
 			logger::info("Config: {} not found, writing defaults", kIniPath);
-			Save();
+			SaveImpl(false);
 			CaptureStartup();
 			return;
 		}
@@ -357,9 +397,11 @@ namespace Config
 				std::error_code ec;
 				if (std::filesystem::exists(*backup, ec) && LoadFile(*backup, s, nullptr)) {
 					logger::info("Config: restored settings from {} after mod update", backup->string());
-					Save();
+					SaveImpl(false);
 				}
 			}
+		} else {
+			RefreshBackupFromCurrentIni();
 		}
 
 		logger::info("Config: loaded {}", kIniPath);
@@ -374,14 +416,16 @@ namespace Config
 		lastEditMs = GetTickCount64();
 	}
 
-	void Save()
+	namespace
 	{
-		static std::mutex saveMutex;
-		std::scoped_lock lock(saveMutex);
-		// Clear dirty before reading settings so an edit during Save() isn't lost, and a
-		// locked/read-only file never triggers an infinite 250 ms retry loop.
-		dirty.exchange(false);
-		auto& s = Get();
+		void SaveImpl(bool a_writeBackup)
+		{
+			static std::mutex saveMutex;
+			std::scoped_lock lock(saveMutex);
+			// Clear dirty before reading settings so an edit during Save() isn't lost, and a
+			// locked/read-only file never triggers an infinite 250 ms retry loop.
+			dirty.exchange(false);
+			auto& s = Get();
 
 		// Re-clamp in case the menu wrote something out of range.
 		const auto quality = std::min<std::uint32_t>(s.quality, 4);
@@ -530,19 +574,27 @@ namespace Config
 		}
 		saveFailed = false;
 
-		if (const auto backup = BackupIniPath(); backup) {
-			std::error_code bec;
-			std::filesystem::create_directories(backup->parent_path(), bec);
-			std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
-			if (bout.is_open()) {
-				bout << content;
-				bout.flush();
-				if (!bout.good())
-					logger::warn("Config: failed to write settings backup {}", backup->string());
-			} else {
-				logger::warn("Config: could not open settings backup {}", backup->string());
+		if (a_writeBackup) {
+			if (const auto backup = BackupIniPath(); backup) {
+				std::error_code bec;
+				std::filesystem::create_directories(backup->parent_path(), bec);
+				std::ofstream bout(*backup, std::ios::trunc | std::ios::binary);
+				if (bout.is_open()) {
+					bout << content;
+					bout.flush();
+					if (!bout.good())
+						logger::warn("Config: failed to write settings backup {}", backup->string());
+				} else {
+					logger::warn("Config: could not open settings backup {}", backup->string());
+				}
 			}
 		}
+		}
+	}
+
+	void Save()
+	{
+		SaveImpl(true);
 	}
 
 	std::string KeyName(std::uint32_t a_code)
