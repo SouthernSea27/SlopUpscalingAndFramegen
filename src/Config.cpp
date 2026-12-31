@@ -12,6 +12,8 @@ namespace Config
 	namespace
 	{
 		constexpr const char* kIniPath = "Data/SKSE/Plugins/FSR4Standalone.ini";
+		constexpr std::string_view kIniBeginMarker = "; SLOP_INI_BEGIN (do not remove)";
+		constexpr std::string_view kIniEndMarker = "; SLOP_INI_END (do not remove)";
 
 		std::mutex g_versionMutex;
 		std::string g_enbVersion = "FSR 3";  // guarded by g_versionMutex
@@ -427,6 +429,49 @@ namespace Config
 			return !in.bad();
 		}
 
+		bool WriteFileInPlace(const std::filesystem::path& a_path, const std::string& a_content)
+		{
+			std::error_code ec;
+			if (a_path.has_parent_path()) {
+				std::filesystem::create_directories(a_path.parent_path(), ec);
+			}
+
+			// Write in place (open/truncate existing handle directly, create only if missing)
+			// to preserve MO2 mod-folder routing (no Overwrite leftovers) and Vortex hardlinks;
+			// the begin/end markers guard against mid-write truncation.
+			HANDLE h = CreateFileW(
+				a_path.c_str(),
+				GENERIC_WRITE,
+				FILE_SHARE_READ,
+				nullptr,
+				CREATE_ALWAYS,
+				FILE_ATTRIBUTE_NORMAL,
+				nullptr);
+			if (h == INVALID_HANDLE_VALUE) {
+				return false;
+			}
+
+			const char* ptr = a_content.data();
+			std::size_t remaining = a_content.size();
+			bool ok = true;
+			while (remaining > 0) {
+				const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 0x40000000u));
+				DWORD written = 0;
+				if (!WriteFile(h, ptr, chunk, &written, nullptr) || written == 0) {
+					ok = false;
+					break;
+				}
+				ptr += written;
+				remaining -= written;
+			}
+
+			if (ok && !FlushFileBuffers(h)) {
+				ok = false;
+			}
+			CloseHandle(h);
+			return ok;
+		}
+
 		bool WriteFileAtomic(const std::filesystem::path& a_path, const std::string& a_content)
 		{
 			std::error_code ec;
@@ -479,6 +524,8 @@ namespace Config
 			bool damaged = false;
 			std::string damageReason;
 			bool freshInstall = false;
+			bool hasBeginMarker = false;
+			bool hasEndMarker = false;
 			std::size_t recognizedKeys = 0;
 			std::vector<std::size_t> skippedLines;
 		};
@@ -523,8 +570,28 @@ namespace Config
 				return res;
 			}
 
+			{
+				std::istringstream markerIn{ std::string(view) };
+				std::string markerLine;
+				while (std::getline(markerIn, markerLine)) {
+					const auto trimmed = Trim(markerLine);
+					if (trimmed == kIniBeginMarker) {
+						res.hasBeginMarker = true;
+					} else if (trimmed == kIniEndMarker) {
+						res.hasEndMarker = true;
+					}
+				}
+			}
+
+			if (res.hasBeginMarker && !res.hasEndMarker) {
+				res.damaged = true;
+				res.damageReason = "file is truncated (missing end marker)";
+				return res;
+			}
+
 			std::istringstream in{ std::string(view) };
 			std::string section;
+			bool inMalformedSection = false;
 			std::string line;
 			std::size_t lineNo = 0;
 			while (std::getline(in, line)) {
@@ -540,16 +607,26 @@ namespace Config
 					continue;
 				}
 				if (line.front() == '[') {
-					if (line.back() != ']') {
+					const auto closeBracket = line.find(']');
+					std::string secName;
+					if (closeBracket == line.size() - 1) {
+						secName = Trim(line.substr(1, closeBracket - 1));
+					}
+					if (secName.empty() || secName.find('[') != std::string::npos) {
+						if (a_target) {
+							logger::warn("Config: malformed section header at line {} ({}); skipping keys until next valid section", lineNo, line);
+						}
+						inMalformedSection = true;
+						section.clear();
 						res.skippedLines.push_back(lineNo);
 						continue;
 					}
-					const auto secName = Trim(line.substr(1, line.size() - 2));
-					if (secName.empty()) {
-						res.skippedLines.push_back(lineNo);
-						continue;
-					}
+					inMalformedSection = false;
 					section = secName;
+					continue;
+				}
+				if (inMalformedSection) {
+					res.skippedLines.push_back(lineNo);
 					continue;
 				}
 				const auto eq = line.find('=');
@@ -621,12 +698,36 @@ namespace Config
 				return;
 			}
 
+			std::string backupContent = iniBytes;
+			if (!probe.hasBeginMarker) {
+				std::string_view body(iniBytes);
+				if (body.size() >= 3 &&
+					static_cast<unsigned char>(body[0]) == 0xEF &&
+					static_cast<unsigned char>(body[1]) == 0xBB &&
+					static_cast<unsigned char>(body[2]) == 0xBF) {
+					body.remove_prefix(3);
+				}
+				std::string wrapped;
+				wrapped.reserve(kIniBeginMarker.size() + 1 + body.size() + 2 + kIniEndMarker.size() + 1);
+				wrapped.append(kIniBeginMarker);
+				wrapped.push_back('\n');
+				wrapped.append(body);
+				if (!probe.hasEndMarker) {
+					if (!wrapped.empty() && wrapped.back() != '\n') {
+						wrapped.push_back('\n');
+					}
+					wrapped.append(kIniEndMarker);
+					wrapped.push_back('\n');
+				}
+				backupContent = std::move(wrapped);
+			}
+
 			std::error_code ec;
 			std::string backupBytes;
-			if (std::filesystem::exists(*backup, ec) && ReadFileBytes(*backup, backupBytes) && backupBytes == iniBytes)
+			if (std::filesystem::exists(*backup, ec) && ReadFileBytes(*backup, backupBytes) && backupBytes == backupContent)
 				return;
 
-			if (WriteFileAtomic(*backup, iniBytes)) {
+			if (WriteFileAtomic(*backup, backupContent)) {
 				logger::info("Config: refreshed settings backup {}", backup->string());
 			} else {
 				logger::warn("Config: failed to refresh settings backup {}", backup->string());
@@ -813,7 +914,8 @@ namespace Config
 		const auto b = [](bool v) { return v ? "true" : "false"; };
 
 		std::ostringstream o;
-		o << "; FSR4Standalone settings. Edited by the in-game menu (SKSE Menu Framework) or by hand.\n\n"
+		o << kIniBeginMarker << "\n"
+		  << "; FSR4Standalone settings. Edited by the in-game menu (SKSE Menu Framework) or by hand.\n\n"
 		  << "[Upscaling]\n"
 		  << "; Replace the game's TAA with upscaling (see Backend). false = leave TAA alone (frame generation only).\n"
 		  << "Enabled=" << b(s.upscaling) << "\n"
@@ -928,10 +1030,12 @@ namespace Config
 		if (s.lowerResolutionWithEnb.load())
 			o << "\n; Legacy option (preserved because enabled).\n[Upscaling]\nLowerResolutionWithENB=true\n";
 
+		o << "\n" << kIniEndMarker << "\n";
+
 		const std::string content = o.str();
 
 		const std::filesystem::path iniPath(kIniPath);
-		if (!WriteFileAtomic(iniPath, content)) {
+		if (!WriteFileInPlace(iniPath, content)) {
 			saveFailed = true;
 			logger::warn("Config: could not write {}", kIniPath);
 			return;
