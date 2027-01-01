@@ -41,6 +41,7 @@ add_library(${PROJECT_NAME} SHARED
 	src/Config.cpp
 	src/Hotkeys.cpp
 	src/Menu.cpp
+	src/OptiScalerMenu.cpp
 	src/Ffx.cpp
 	src/Interop.cpp
 	src/SwapChain.cpp
@@ -74,7 +75,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 	CommonLibSSE::CommonLibSSE
 	"${DETOURS_LIBRARY}"
 	"${FFX_BIN}/amd_fidelityfx_loader_dx12.lib"
-	d3d11.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib version.lib delayimp.lib runtimeobject.lib psapi.lib)
+	d3d11.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib version.lib delayimp.lib runtimeobject.lib psapi.lib shell32.lib)
 # The AMD loader is loaded from Data/SKSE/Plugins/FSR4Standalone/ by Ffx::Load() before first use.
 # d3d11 is delay-loaded so a d3d11.dll wrapper (ENB) is never touched while SKSE loads plugins.
 target_link_options(${PROJECT_NAME} PRIVATE "/DELAYLOAD:amd_fidelityfx_loader_dx12.dll" "/DELAYLOAD:d3d11.dll" "$<$<CONFIG:RelWithDebInfo>:/OPT:REF;/OPT:ICF>")

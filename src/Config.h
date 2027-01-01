@@ -78,6 +78,7 @@ namespace Config
 		std::atomic<float> neuralRenderingIntensity{ 1.0f };
 		std::atomic<bool> spoofNvidia{ false };            // report the GPU as NVIDIA to other components (restart)
 		std::atomic<bool> optiScaler{ false };             // load Data\OptiScaler\OptiScaler.asi and hand off swap chain (restart)
+		std::atomic<std::int32_t> optiScalerLastShortcutKey{ 0x24 };  // remembered VK for OptiScaler's [Menu] ShortcutKey (default Home)
 
 		// Performance overlay ("watermark") and diagnostics. Each item is shown on its own.
 		std::atomic<bool> showOverlay{ false };
@@ -102,6 +103,7 @@ namespace Config
 		Hotkey toggleFrameGeneration{ 0x2A, 0x43 };  // LShift + F9
 		Hotkey toggleUpscaling{ 0x2A, 0x44 };        // LShift + F10
 		Hotkey toggleOverlay{ 0x2A, 0x57 };          // LShift + F11
+		Hotkey openOptiScalerWindow{ 0xD2, 0x00 };   // Insert
 	};
 
 	enum class OptiScalerState : std::uint8_t
@@ -135,9 +137,12 @@ namespace Config
 		bool optiScalerFeedFsrFg = false;                       // feeding FSR FG + HUD-less to OptiScaler (auto-selected from FGInput)
 		bool optiScalerFgActive = false;                        // true when OptiScaler is kOk and owns FG output
 		bool optiScalerRatioOverrideActive = false;             // true only when active render scale came from OptiScaler's ratio query
+		bool optiScalerAmdFgDirectWarn = false;                 // true if FGInput=fsrfg but AMD FG is running directly without OptiScaler
 		OptiScalerState optiScalerState = OptiScalerState::kNone;
 		std::string optiScalerStatus = "off";                   // status text for OptiScaler passthrough
 		std::string optiScalerRoles;                            // e.g. "Upscaling (fsr31) + FG (fsrfg)" for HUD widget
+		std::string scaleRefusalReason;                         // startup reason why ENB render smaller was not used (display only)
+		std::string startupRenderSizeSource;                    // "Override all", "Quality override", or "Base preset"
 		std::string upscalerRequested, frameGenRequested;       // what the settings asked for
 		std::uint32_t frameGenMaxGenerated = 1;                 // frames the active generator can add per real one
 		std::uint32_t frameGenKind = 0;                         // 0 FSR FG, 1 XeFG, 2 DLSS-G (what actually runs)
@@ -231,6 +236,11 @@ namespace Config
 	// Human-readable name for an input id ("Left Shift", "F9", "Mouse 4"). Unknown -> "Key 0x.."
 	std::string KeyName(std::uint32_t a_code);
 	std::string HotkeyName(const Hotkey& a_hotkey);  // "Left Shift + F9", "Unbound"
+
+	// DirectInput scan code <-> Win32 Virtual-Key conversion (for OptiScaler ShortcutKey collision checks).
+	int DirectInputToVk(std::uint32_t a_dik);
+	std::uint32_t VkToDirectInput(int a_vk);
+	bool HotkeyContainsVk(const Hotkey& a_hotkey, int a_vk);
 }
 
 namespace Hotkeys
@@ -243,6 +253,8 @@ namespace Hotkeys
 	// Capture mode for the menu's "rebind" button: the next 1-2 keys pressed become the binding.
 	void BeginCapture(Config::Hotkey* a_target);
 	bool IsCapturing();
+	std::string LastCaptureError();
+	void ClearCaptureError();
 }
 
 namespace Menu
@@ -252,4 +264,10 @@ namespace Menu
 
 	// True when the performance overlay is rendered by SKSE Menu Framework's HUD layer (so the D3D11 fallback should stay off).
 	bool IsSmfHudActive();
+
+	// Standalone OptiScaler settings window (opened via Insert or the OptiScaler tab).
+	void ToggleOptiScalerWindow();
+	void OpenOptiScalerWindow();
+	bool IsOptiScalerWindowOpen();
+	bool IsSmfMainMenuOpen();
 }

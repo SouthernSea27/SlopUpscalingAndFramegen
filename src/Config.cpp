@@ -250,6 +250,15 @@ namespace Config
 						a_s->optiScaler = ParseBool(a_value, a_s->optiScaler);
 					return true;
 				}
+				if (key == "lastshortcutkey") {
+					if (a_s) {
+						char* end = nullptr;
+						const long v = std::strtol(a_value.c_str(), &end, 0);
+						if (end != a_value.c_str() && v > 0 && v <= 0xFF)
+							a_s->optiScalerLastShortcutKey = static_cast<std::int32_t>(v);
+					}
+					return true;
+				}
 			} else if (sec == "framegeneration") {
 				if (key == "enabled") {
 					if (a_s)
@@ -320,6 +329,13 @@ namespace Config
 					if (a_s) {
 						const auto parsed = ParseHotkey(a_value, ReadHotkey(a_s->toggleOverlay));
 						WriteHotkey(a_s->toggleOverlay, parsed.key1, parsed.key2);
+					}
+					return true;
+				}
+				if (key == "openoptiscalerwindow") {
+					if (a_s) {
+						const auto parsed = ParseHotkey(a_value, ReadHotkey(a_s->openOptiScalerWindow));
+						WriteHotkey(a_s->openOptiScalerWindow, parsed.key1, parsed.key2);
 					}
 					return true;
 				}
@@ -943,6 +959,7 @@ namespace Config
 			const auto hkFg = ReadHotkey(s.toggleFrameGeneration);
 			const auto hkUp = ReadHotkey(s.toggleUpscaling);
 			const auto hkOv = ReadHotkey(s.toggleOverlay);
+			const auto hkOpti = ReadHotkey(s.openOptiScalerWindow);
 
 			std::ostringstream o;
 			o << kIniBeginMarker << "\n"
@@ -1026,7 +1043,9 @@ namespace Config
 			  << "[OptiScaler]\n"
 			  << "; Load Data\\OptiScaler\\OptiScaler.asi (fallback OptiScaler.dll) and hand off a plain D3D12 swap chain\n"
 			  << "; so OptiScaler can own both upscaling and frame generation (press Insert in-game). Restart required.\n"
-			  << "Enabled=" << b(s.optiScaler.load()) << "\n\n"
+			  << "Enabled=" << b(s.optiScaler.load()) << "\n"
+			  << "; Remembered Virtual-Key code for OptiScaler's own menu when 'Keep OptiScaler's own menu' is toggled back on.\n"
+			  << "LastShortcutKey=" << std::format("0x{:02X}", static_cast<unsigned int>(std::clamp(s.optiScalerLastShortcutKey.load(), 1, 255))) << "\n\n"
 			  << "[Overlay]\n"
 			  << "; Performance overlay. Every Show* line is a separate item. All live.\n"
 			  << "Enabled=" << b(s.showOverlay.load()) << "\n"
@@ -1056,7 +1075,8 @@ namespace Config
 			  << "; Both keys must be held; order does not matter.\n"
 			  << "ToggleFrameGeneration=" << HotkeyToString(hkFg) << "\n"
 			  << "ToggleUpscaling=" << HotkeyToString(hkUp) << "\n"
-			  << "ToggleOverlay=" << HotkeyToString(hkOv) << "\n";
+			  << "ToggleOverlay=" << HotkeyToString(hkOv) << "\n"
+			  << "OpenOptiScalerWindow=" << HotkeyToString(hkOpti) << "\n";
 
 			if (s.lowerResolutionWithEnb.load())
 				o << "\n; Legacy option (preserved because enabled).\n[Upscaling]\nLowerResolutionWithENB=true\n";
@@ -1238,5 +1258,88 @@ namespace Config
 			return KeyName(hk.key1);
 		}
 		return KeyName(hk.key1) + " + " + KeyName(hk.key2);
+	}
+
+	int DirectInputToVk(std::uint32_t a_dik)
+	{
+		if (a_dik == 0 || a_dik >= 0x100)
+			return 0;
+		switch (a_dik) {
+		case 0xC7: return VK_HOME;
+		case 0xC8: return VK_UP;
+		case 0xC9: return VK_PRIOR;
+		case 0xCB: return VK_LEFT;
+		case 0xCD: return VK_RIGHT;
+		case 0xCF: return VK_END;
+		case 0xD0: return VK_DOWN;
+		case 0xD1: return VK_NEXT;
+		case 0xD2: return VK_INSERT;
+		case 0xD3: return VK_DELETE;
+		case 0x9C: return VK_RETURN;
+		case 0x9D: return VK_RCONTROL;
+		case 0xB5: return VK_DIVIDE;
+		case 0xB7: return VK_SNAPSHOT;
+		case 0xB8: return VK_RMENU;
+		case 0xC5: return VK_PAUSE;
+		case 0xDB: return VK_LWIN;
+		case 0xDC: return VK_RWIN;
+		case 0xDD: return VK_APPS;
+		default: break;
+		}
+		const UINT vk = MapVirtualKeyA(a_dik, MAPVK_VSC_TO_VK_EX);
+		if (vk)
+			return static_cast<int>(vk);
+		return static_cast<int>(MapVirtualKeyA(a_dik, MAPVK_VSC_TO_VK));
+	}
+
+	std::uint32_t VkToDirectInput(int a_vk)
+	{
+		if (a_vk <= 0)
+			return 0;
+		switch (a_vk) {
+		case VK_HOME: return 0xC7;
+		case VK_UP: return 0xC8;
+		case VK_PRIOR: return 0xC9;
+		case VK_LEFT: return 0xCB;
+		case VK_RIGHT: return 0xCD;
+		case VK_END: return 0xCF;
+		case VK_DOWN: return 0xD0;
+		case VK_NEXT: return 0xD1;
+		case VK_INSERT: return 0xD2;
+		case VK_DELETE: return 0xD3;
+		case VK_RCONTROL: return 0x9D;
+		case VK_DIVIDE: return 0xB5;
+		case VK_SNAPSHOT: return 0xB7;
+		case VK_RMENU: return 0xB8;
+		case VK_PAUSE: return 0xC5;
+		case VK_LWIN: return 0xDB;
+		case VK_RWIN: return 0xDC;
+		case VK_APPS: return 0xDD;
+		default: break;
+		}
+		return static_cast<std::uint32_t>(MapVirtualKeyA(static_cast<UINT>(a_vk), MAPVK_VK_TO_VSC));
+	}
+
+	bool HotkeyContainsVk(const Hotkey& a_hotkey, int a_vk)
+	{
+		if (a_vk <= 0)
+			return false;
+		const auto hk = ReadHotkey(a_hotkey);
+		auto matchesKey = [&](std::uint32_t a_dik) -> bool {
+			if (a_dik == 0 || a_dik >= 0x100)
+				return false;
+			const int vk = DirectInputToVk(a_dik);
+			if (vk == a_vk)
+				return true;
+			// Match generic modifier VK against left/right DirectInput keys.
+			if (a_vk == VK_SHIFT && (vk == VK_LSHIFT || vk == VK_RSHIFT))
+				return true;
+			if (a_vk == VK_CONTROL && (vk == VK_LCONTROL || vk == VK_RCONTROL))
+				return true;
+			if (a_vk == VK_MENU && (vk == VK_LMENU || vk == VK_RMENU))
+				return true;
+			return false;
+		};
+		return matchesKey(hk.key1) || matchesKey(hk.key2);
 	}
 }

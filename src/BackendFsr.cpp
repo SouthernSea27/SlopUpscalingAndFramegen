@@ -41,7 +41,7 @@ namespace Backends
 
 				ffxOverrideVersion override{};
 				override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-				override.versionId = Ffx::FindUpscalerVersionId(a_device, Config::EffectiveUpscalerVersion());
+				override.versionId = OptiScalerBridge::IsActive() ? 0u : Ffx::FindUpscalerVersionId(a_device, Config::EffectiveUpscalerVersion());
 
 				create.header.pNext = &apiVersion.header;
 				apiVersion.header.pNext = &backend.header;
@@ -232,7 +232,7 @@ namespace Backends
 				ffx::ConfigureDescFrameGeneration config{};
 				config.swapChain = swapChain();
 				config.frameGenerationEnabled = p.generate;
-				config.allowAsyncWorkloads = Config::Get().frameGenerationAsync.load(std::memory_order_relaxed);
+				config.allowAsyncWorkloads = OptiScalerBridge::IsActive() ? false : Config::Get().frameGenerationAsync.load(std::memory_order_relaxed);
 				config.onlyPresentGenerated = false;
 				config.flags = 0;
 				config.frameID = p.frameID;

@@ -1,4 +1,6 @@
 #include "Config.h"
+#include "OptiScalerBridge.h"
+#include "OptiScalerIni.h"
 
 #include <unordered_set>
 
@@ -9,12 +11,34 @@ namespace Hotkeys
 		constexpr std::uint32_t kMouseBase = 0x100;
 		constexpr std::uint32_t kEscape = 0x01;
 
+		void NotifyText(std::string a_text)
+		{
+			if (const auto* task = SKSE::GetTaskInterface()) {
+				task->AddTask([text = std::move(a_text)]() { RE::DebugNotification(text.c_str()); });
+			}
+		}
+
 		void Notify(const char* a_what, bool a_on)
 		{
-			auto text = std::format("FSR4: {} {}", a_what, a_on ? "ON" : "OFF");
-			if (const auto* task = SKSE::GetTaskInterface()) {
-				task->AddTask([text = std::move(text)]() { RE::DebugNotification(text.c_str()); });
+			NotifyText(std::format("FSR4: {} {}", a_what, a_on ? "ON" : "OFF"));
+		}
+
+		// Returns OptiScaler's configured [Menu] ShortcutKey VK (default VK_INSERT, -1 if disabled).
+		int CurrentOptiMenuVk()
+		{
+			if (OptiScalerIni::IsLoaded()) {
+				if (const auto* e = OptiScalerIni::Find("Menu", "ShortcutKey")) {
+					std::string v = e->value;
+					std::ranges::transform(v, v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					if (v.empty() || v == "auto")
+						return VK_INSERT;
+					char* end = nullptr;
+					const long code = std::strtol(v.c_str(), &end, 0);
+					if (end != v.c_str())
+						return static_cast<int>(code);
+				}
 			}
+			return OptiScalerBridge::StartupShortcutKeyVk();
 		}
 
 		class Sink final : public RE::BSTEventSink<RE::InputEvent*>
@@ -31,12 +55,25 @@ namespace Hotkeys
 				std::lock_guard lock(_mutex);
 				_target = a_target;
 				_captured.clear();
+				_lastError.clear();
 			}
 
 			bool IsCapturing()
 			{
 				std::lock_guard lock(_mutex);
 				return _target != nullptr;
+			}
+
+			std::string LastCaptureError()
+			{
+				std::lock_guard lock(_mutex);
+				return _lastError;
+			}
+
+			void ClearCaptureError()
+			{
+				std::lock_guard lock(_mutex);
+				_lastError.clear();
 			}
 
 			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
@@ -128,16 +165,33 @@ namespace Hotkeys
 				}
 
 				auto& s = Config::Get();
-				if (Matches(s.toggleFrameGeneration, a_code)) {
-					const bool v = !s.frameGeneration.load();
-					s.frameGeneration = v;
-					Notify("Frame generation", v);
-					Config::MarkDirty();
+				if (Matches(s.openOptiScalerWindow, a_code)) {
+					if (OptiScalerBridge::IsActive() && !Menu::IsSmfMainMenuOpen()) {
+						const int startupOptiVk = OptiScalerBridge::StartupShortcutKeyVk();
+						if (startupOptiVk > 0 && Config::HotkeyContainsVk(s.openOptiScalerWindow, startupOptiVk)) {
+							// OptiScaler still owns this key until restart; avoid opening two menus on top of each other.
+						} else {
+							Menu::ToggleOptiScalerWindow();
+						}
+					}
+				} else if (Matches(s.toggleFrameGeneration, a_code)) {
+					if (OptiScalerBridge::IsActive()) {
+						NotifyText("Slop Upscaling: Managed by OptiScaler");
+					} else {
+						const bool v = !s.frameGeneration.load();
+						s.frameGeneration = v;
+						Notify("Frame generation", v);
+						Config::MarkDirty();
+					}
 				} else if (Matches(s.toggleUpscaling, a_code)) {
-					const bool v = !s.upscaling.load();
-					s.upscaling = v;
-					Notify("Upscaling", v);
-					Config::MarkDirty();
+					if (OptiScalerBridge::IsActive()) {
+						NotifyText("Slop Upscaling: Managed by OptiScaler");
+					} else {
+						const bool v = !s.upscaling.load();
+						s.upscaling = v;
+						Notify("Upscaling", v);
+						Config::MarkDirty();
+					}
 				} else if (Matches(s.toggleOverlay, a_code)) {
 					const bool v = !s.showOverlay.load();
 					s.showOverlay = v;
@@ -160,7 +214,21 @@ namespace Hotkeys
 							return;
 						}
 					}
-					Config::WriteHotkey(*_target, _captured[0], _captured.size() > 1 ? _captured[1] : 0);
+					const std::uint32_t k1 = _captured[0];
+					const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
+					auto& s = Config::Get();
+					if (_target == &s.openOptiScalerWindow) {
+						const int optiVk = CurrentOptiMenuVk();
+						const Config::Hotkey candidate{ k1, k2 };
+						if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
+							_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
+								Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+							_target = nullptr;
+							_captured.clear();
+							return;
+						}
+					}
+					Config::WriteHotkey(*_target, k1, k2);
 					_target = nullptr;
 					_captured.clear();
 					finished = true;
@@ -174,6 +242,7 @@ namespace Hotkeys
 			std::mutex                        _mutex;    // guards _target / _captured (menu thread calls BeginCapture)
 			Config::Hotkey*                   _target{ nullptr };
 			std::vector<std::uint32_t>        _captured;
+			std::string                       _lastError;
 		};
 	}
 
@@ -196,5 +265,15 @@ namespace Hotkeys
 	bool IsCapturing()
 	{
 		return Sink::GetSingleton()->IsCapturing();
+	}
+
+	std::string LastCaptureError()
+	{
+		return Sink::GetSingleton()->LastCaptureError();
+	}
+
+	void ClearCaptureError()
+	{
+		Sink::GetSingleton()->ClearCaptureError();
 	}
 }

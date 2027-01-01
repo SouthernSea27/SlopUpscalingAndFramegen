@@ -255,8 +255,9 @@ void main(uint3 id : SV_DispatchThreadID)
 
 		bool EnsurePresentUpscaler()
 		{
-			const std::uint32_t wanted = std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u);
-			const bool versionChanged = Config::upscalerVersionDirty.exchange(false);
+			const bool optiActive = OptiScalerBridge::IsActive();
+			const std::uint32_t wanted = optiActive ? 0u : std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u);
+			const bool versionChanged = !optiActive && Config::upscalerVersionDirty.exchange(false);
 			if (wanted != presentUpscalerKind || (versionChanged && wanted == 0u)) {
 				if (presentUpscaler) {
 					Interop::WaitIdle();
@@ -318,7 +319,7 @@ void main(uint3 id : SV_DispatchThreadID)
 				up.displayHeight = desc.Height;
 				up.jitterX = world ? inputs.jitterX : 0.0f;
 				up.jitterY = world ? inputs.jitterY : 0.0f;
-				up.sharpness = Config::Get().enbSharpness.load();
+				up.sharpness = OptiScalerBridge::IsActive() ? 0.0f : Config::Get().enbSharpness.load();
 				up.frameTimeMs = Game::DeltaTime() * 1000.0f;
 				up.reset = !world || inputs.reset || !presentHistoryValid;  // no world: plain spatial upscale
 				up.camera = inputs.camera;
@@ -1473,6 +1474,14 @@ float PS(float4 pos : SV_Position) : SV_Depth
 				std::scoped_lock lock(status.mutex);
 				status.gameSyncInterval = static_cast<std::int32_t>(a_game);
 			}
+			if (OptiScalerBridge::IsActive()) {
+				SyncGameVsyncSetting(false);
+				if (OptiScalerBridge::HasExplicitForceVsync())
+					return a_game;  // leave VSync to OptiScaler
+				// Auto: follow game VSync except force off while frames are being generated (or FG pass-through is active).
+				const bool fgActive = a_generating || OptiScalerBridge::ShouldFeedFsrFg() || OptiScalerBridge::IsIniFgActive();
+				return fgActive ? 0u : a_game;
+			}
 			auto& s = Config::Get();
 			if (s.forceUnlockFramerate.load()) {
 				SyncGameVsyncSetting(true);
@@ -1494,6 +1503,12 @@ float PS(float4 pos : SV_Position) : SV_Depth
 		// holds shown frames at the refresh rate when VSync is off. The lower target wins.
 		void Pace(Backends::IFrameGen* a_frameGen, bool a_generating, std::uint32_t a_generatedPerReal, UINT a_sync)
 		{
+			if (OptiScalerBridge::IsActive()) {
+				if (a_frameGen)
+					a_frameGen->ApplyFrameCap(0.0);
+				PublishPacer("managed by OptiScaler");
+				return;
+			}
 			auto& s = Config::Get();
 			if (s.forceUnlockFramerate.load()) {
 				if (a_frameGen)
@@ -2153,6 +2168,19 @@ float PS(float4 pos : SV_Position) : SV_Depth
 			state = "unavailable";
 		} else if (frameGen->IsPassthrough()) {
 			state = OptiScalerBridge::IsActive() ? "handled by OptiScaler" : "unavailable (OptiScaler failed to load)";
+		} else if (OptiScalerBridge::IsActive()) {
+			// Part 1B.3: FGInput=fsrfg always submits frames when frame data is valid.
+			// Ignore Slop's FG on/off, 120 Hz, menu, and loading rules; OptiScaler's own FG toggle decides.
+			if (inputs.valid && !loading) {
+				generate = true;
+				state = "handled by OptiScaler";
+			} else if ((inMenu || loading) && menuDepth && menuMotion) {
+				generate = true;
+				menuFallback = true;
+				state = "handled by OptiScaler";
+			} else {
+				state = "waiting for a rendered game frame";
+			}
 		} else if (!settings.frameGeneration.load()) {
 			state = "off (setting)";
 		} else if (refreshRate < 119.0 && !settings.frameGenerationLowRefresh.load()) {
@@ -2304,7 +2332,7 @@ float PS(float4 pos : SV_Position) : SV_Depth
 				up.displayHeight = desc.Height;
 				up.jitterX = world ? inputs.jitterX : 0.0f;
 				up.jitterY = world ? inputs.jitterY : 0.0f;
-				up.sharpness = settings.enbSharpness.load();
+				up.sharpness = OptiScalerBridge::IsActive() ? 0.0f : settings.enbSharpness.load();
 				up.frameTimeMs = Game::DeltaTime() * 1000.0f;
 				up.reset = !world || inputs.reset || !presentHistoryValid;  // no world: plain spatial upscale
 				up.camera = inputs.camera;

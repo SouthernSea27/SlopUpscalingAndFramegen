@@ -24,6 +24,9 @@ namespace OptiScalerBridge
 		std::atomic<bool> g_loadedFromGameFolderAtomic{ false };
 		std::atomic<bool> g_feedFsrFgAtomic{ false };
 		std::atomic<bool> g_iniAgilityUpgrade{ false };
+		std::atomic<bool> g_iniExplicitForceVsync{ false };
+		std::atomic<bool> g_iniFgActiveAtomic{ false };
+		std::atomic<int> g_startupShortcutKeyVk{ VK_INSERT };
 		bool g_checked = false;
 		bool g_willActivate = false;
 		bool g_loadAttempted = false;
@@ -32,8 +35,10 @@ namespace OptiScalerBridge
 		bool g_isDllFallback = false;
 		bool g_proxySkipped = false;
 		bool g_hookVerified = false;
+		bool g_amdFgDirectWarn = false;
 		HMODULE g_module = nullptr;
 		std::wstring g_candidatePath;
+		std::wstring g_existingIniPath;
 		std::string g_candidateFilename;
 		std::string g_existingName;
 		std::string g_proxySkipReason;
@@ -218,6 +223,7 @@ namespace OptiScalerBridge
 					a_outName = "Data\\OptiScaler\\" + fileUtf8;
 				else
 					a_outName = fileUtf8;
+				g_existingIniPath = (modDir / L"OptiScaler.ini").wstring();
 				a_outMod = mod;
 				return true;
 			}
@@ -252,6 +258,7 @@ namespace OptiScalerBridge
 
 				if (signals >= 2) {
 					a_outName = stl::utf16_to_utf8(proxy).value_or("proxy");
+					g_existingIniPath = (std::filesystem::path(path).parent_path() / L"OptiScaler.ini").wstring();
 					a_outMod = mod;
 					return true;
 				}
@@ -269,9 +276,22 @@ namespace OptiScalerBridge
 			st.optiScalerFromGameFolder = a_loaded && g_loadedFromGameFolderAtomic.load(std::memory_order_relaxed);
 			st.optiScalerFeedFsrFg = a_loaded && g_feedFsrFgAtomic.load(std::memory_order_relaxed);
 			st.optiScalerFgActive = a_loaded && (a_state == Config::OptiScalerState::kOk) && g_iniFgActive;
+			st.optiScalerAmdFgDirectWarn = a_loaded && g_amdFgDirectWarn;
 			st.optiScalerState = a_state;
 			st.optiScalerStatus = a_text;
 			st.optiScalerRoles = a_loaded ? g_rolesText : std::string();
+		}
+
+		std::wstring TargetIniPathLocked()
+		{
+			if (g_existingFound) {
+				if (!g_existingIniPath.empty())
+					return g_existingIniPath;
+				return ExeDirectory() + L"OptiScaler.ini";
+			}
+			if (!g_candidatePath.empty())
+				return (std::filesystem::path(g_candidatePath).parent_path() / L"OptiScaler.ini").wstring();
+			return ExeDirectory() + L"Data\\OptiScaler\\OptiScaler.ini";
 		}
 
 		std::string TrimA(std::string a_s)
@@ -283,6 +303,43 @@ namespace OptiScalerBridge
 			while (i < a_s.size() && isWs(a_s[i]))
 				++i;
 			return a_s.substr(i);
+		}
+
+		bool ParseOptiBool(const std::string& a_val, bool a_default)
+		{
+			const auto v = LowerA(TrimA(a_val));
+			if (v.empty() || v == "auto")
+				return a_default;
+			if (v == "true" || v == "1")
+				return true;
+			if (v == "false" || v == "0")
+				return false;
+			return a_default;
+		}
+
+		float ParseOptiRatio(const std::string& a_val, float a_default, const char* a_keyName)
+		{
+			const auto v = LowerA(TrimA(a_val));
+			if (v.empty() || v == "auto")
+				return a_default;
+			char* end = nullptr;
+			const float parsed = std::strtof(v.c_str(), &end);
+			if (end == v.c_str() || !std::isfinite(parsed)) {
+				logger::warn("[OptiScaler] Ignoring non-numeric {}='{}'; using default {:.2f}", a_keyName, a_val, a_default);
+				return a_default;
+			}
+			// Check trailing junk
+			while (*end == ' ' || *end == '\t')
+				++end;
+			if (*end != '\0') {
+				logger::warn("[OptiScaler] Ignoring non-numeric {}='{}'; using default {:.2f}", a_keyName, a_val, a_default);
+				return a_default;
+			}
+			if (parsed > 4.0f) {
+				logger::warn("[OptiScaler] Clamping {}={:.2f} to 4.00", a_keyName, parsed);
+				return 4.0f;
+			}
+			return parsed;
 		}
 
 		// Read-only startup inspection of OptiScaler.ini:
@@ -316,6 +373,8 @@ namespace OptiScalerBridge
 			std::string agilityUpgrade = "auto";
 			std::string overlayMenu = "auto";
 			std::string manualPolling = "auto";
+			std::string forceVsync = "auto";
+			std::string shortcutKey = "auto";
 			bool firstLine = true;
 			while (std::getline(in, line)) {
 				if (firstLine) {
@@ -351,11 +410,27 @@ namespace OptiScalerBridge
 					agilityUpgrade = val;
 				else if (section == "menu" && key == "overlaymenu")
 					overlayMenu = val;
+				else if (section == "menu" && key == "shortcutkey")
+					shortcutKey = val;
 				else if (section == "hotfix" && key == "manualinputpolling")
 					manualPolling = val;
+				else if (section == "v-sync" && key == "forcevsync")
+					forceVsync = val;
 			}
 
 			g_iniAgilityUpgrade.store(agilityUpgrade == "true" || agilityUpgrade == "1", std::memory_order_release);
+			const bool explicitVsync = (forceVsync == "true" || forceVsync == "1" || forceVsync == "false" || forceVsync == "0");
+			g_iniExplicitForceVsync.store(explicitVsync, std::memory_order_release);
+			if (shortcutKey.empty() || shortcutKey == "auto") {
+				g_startupShortcutKeyVk.store(VK_INSERT, std::memory_order_release);
+			} else {
+				char* end = nullptr;
+				const long vk = std::strtol(shortcutKey.c_str(), &end, 0);
+				if (end != shortcutKey.c_str())
+					g_startupShortcutKeyVk.store(static_cast<int>(vk), std::memory_order_release);
+				else
+					g_startupShortcutKeyVk.store(VK_INSERT, std::memory_order_release);
+			}
 			if (agilityUpgrade != "false" && agilityUpgrade != "0") {
 				logger::warn("[OptiScaler] OptiScaler.ini has FsrAgilitySDKUpgrade={}; if D3D12 init fails with 0x887E0003, set FsrAgilitySDKUpgrade=false",
 					agilityUpgrade);
@@ -370,30 +445,20 @@ namespace OptiScalerBridge
 			const bool fgOffByIni = (fgEnabled == "false" || fgEnabled == "0") ||
 			                        fgOutput.empty() || fgOutput == "auto" || fgOutput == "nofg" || fgOutput == "none";
 			g_iniFgActive = !fgOffByIni;
+			g_iniFgActiveAtomic.store(g_iniFgActive, std::memory_order_release);
 			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
 			g_rolesText = fgOffByIni ? upLabel : std::format("{} + FG ({})", upLabel, g_iniFgOutput);
 
 			const auto fgInLabel = fgInput.empty() ? "empty" : fgInput;
 			const auto fgOutLabel = fgOutput.empty() ? "empty" : fgOutput;
-			const bool outIsOffOrAuto = fgOutput.empty() || fgOutput == "auto" || fgOutput == "nofg" || fgOutput == "none";
 
+			// Part 1B.3: ONLY FGInput=fsrfg feeds FFX FG + HUD-less.
+			// nofg, none, empty, auto, or any other value uses the plain passthrough swap chain (no Slop/AMD FG).
 			if (fgInput == "fsrfg") {
 				logger::info("[OptiScaler] OptiScaler.ini FGInput=fsrfg, FGOutput={}: feeding FFX FG + real HUD-less buffer to OptiScaler", fgOutLabel);
 				return true;
 			}
-			if (fgInput == "nofg" || fgInput == "none") {
-				logger::info("[OptiScaler] OptiScaler.ini FGInput={}, FGOutput={}: feeding FFX FG (AMD FG direct with HUD-less)", fgInLabel, fgOutLabel);
-				return true;
-			}
-			if (fgInput.empty() || fgInput == "auto") {
-				if (outIsOffOrAuto) {
-					logger::info("[OptiScaler] OptiScaler.ini FGInput={}, FGOutput={}: feeding FFX FG (AMD FG direct with HUD-less)", fgInLabel, fgOutLabel);
-					return true;
-				}
-				logger::info("[OptiScaler] OptiScaler.ini FGInput={}, FGOutput={}: using plain passthrough swap chain (avoids double FG)", fgInLabel, fgOutLabel);
-				return false;
-			}
-			logger::info("[OptiScaler] OptiScaler.ini FGInput={}, FGOutput={}: using plain passthrough swap chain (avoids double FG)", fgInLabel, fgOutLabel);
+			logger::info("[OptiScaler] OptiScaler.ini FGInput={}, FGOutput={}: using plain passthrough swap chain (no Slop/AMD direct FG)", fgInLabel, fgOutLabel);
 			return false;
 		}
 	}
@@ -478,7 +543,7 @@ namespace OptiScalerBridge
 		g_loadAttempted = true;
 
 		if (g_existingFound) {
-			const std::wstring iniPath = ExeDirectory() + L"OptiScaler.ini";
+			const std::wstring iniPath = TargetIniPathLocked();
 			const bool feedFg = !g_proxySkipped && InspectOptiScalerIni(iniPath, false);
 			g_feedFsrFgAtomic.store(feedFg, std::memory_order_relaxed);
 			g_loadedFromGameFolderAtomic.store(true, std::memory_order_relaxed);
@@ -599,11 +664,12 @@ namespace OptiScalerBridge
 		if (hooked) {
 			logger::info("[OptiScaler] Verified swap chain / DXGI hooks are owned by OptiScaler (Present -> {})", presentOwner);
 		} else if (feedMode && LowerA(presentOwner) == "amd_fidelityfx_framegeneration_dx12.dll") {
+			g_amdFgDirectWarn = true;
 			const std::string upLabel = (g_iniUpscaler == "auto") ? "Upscaling" : std::format("Upscaling ({})", g_iniUpscaler);
-			g_rolesText = upLabel + " only (AMD FG direct)";
-			const std::string msg = "active (AMD FG direct; OptiScaler not in FG path)";
+			g_rolesText = upLabel + " only (Warning: AMD FG direct)";
+			const std::string msg = "Warning: AMD FG is running directly without OptiScaler in the FG path";
 			PublishStatus(true, Config::OptiScalerState::kWarn, msg);
-			logger::info("[OptiScaler] Present resolves to {} (AMD FG running directly with HUD-less; OptiScaler not in FG path)", presentOwner);
+			logger::warn("[OptiScaler] Present resolves to {} (AMD FG is running directly without OptiScaler in the FG path; check OptiScaler FGInput/FGOutput)", presentOwner);
 		} else {
 			const std::string msg = "OptiScaler hooks not detected - if Insert does nothing, check Data\\OptiScaler\\OptiScaler.log";
 			PublishStatus(true, Config::OptiScalerState::kWarn, msg);
@@ -628,6 +694,125 @@ namespace OptiScalerBridge
 	bool IsAgilityUpgradeEnabled()
 	{
 		return g_iniAgilityUpgrade.load(std::memory_order_acquire);
+	}
+
+	bool HasExplicitForceVsync()
+	{
+		return g_iniExplicitForceVsync.load(std::memory_order_acquire);
+	}
+
+	bool IsIniFgActive()
+	{
+		return g_iniFgActiveAtomic.load(std::memory_order_acquire);
+	}
+
+	int StartupShortcutKeyVk()
+	{
+		return g_startupShortcutKeyVk.load(std::memory_order_acquire);
+	}
+
+	RenderSizeResolution ResolveStartupRenderSize(std::uint32_t a_basePreset)
+	{
+		static constexpr float kBaseRatios[] = { 1.0f, 1.5f, 1.7f, 2.0f, 3.0f };
+		const std::uint32_t preset = std::min<std::uint32_t>(a_basePreset, 4u);
+		RenderSizeResolution out;
+		out.upscaleRatio = kBaseRatios[preset];
+		out.source = "Base preset";
+		out.fromOverride = false;
+
+		if (!WillActivate())
+			return out;
+
+		std::wstring iniPath;
+		{
+			std::scoped_lock lock(g_mutex);
+			iniPath = TargetIniPathLocked();
+		}
+
+		std::ifstream in{ std::filesystem::path(iniPath) };
+		if (!in.is_open()) {
+			logger::info("[OptiScaler] Startup ratio check: {} not found; using Base preset ({:.2f}x)",
+				stl::utf16_to_utf8(iniPath).value_or("OptiScaler.ini"), out.upscaleRatio);
+			return out;
+		}
+
+		std::string section, line;
+		std::string overrideAllEn = "auto";
+		std::string overrideAllVal = "auto";
+		std::string qualityOvEn = "auto";
+		std::string qDlaa = "auto";
+		std::string qQuality = "auto";
+		std::string qBalanced = "auto";
+		std::string qPerf = "auto";
+		std::string qUltraPerf = "auto";
+		bool firstLine = true;
+		while (std::getline(in, line)) {
+			if (firstLine) {
+				firstLine = false;
+				if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+				    static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+					line.erase(0, 3);
+				}
+			}
+			if (const auto semi = line.find(';'); semi != std::string::npos)
+				line.erase(semi);
+			line = TrimA(line);
+			if (line.empty() || line[0] == '#')
+				continue;
+			if (line.front() == '[' && line.back() == ']') {
+				section = LowerA(TrimA(line.substr(1, line.size() - 2)));
+				continue;
+			}
+			const auto eq = line.find('=');
+			if (eq == std::string::npos)
+				continue;
+			const auto key = LowerA(TrimA(line.substr(0, eq)));
+			const auto val = TrimA(line.substr(eq + 1));
+			if (section == "upscaleratio") {
+				if (key == "upscaleratiooverrideenabled")
+					overrideAllEn = val;
+				else if (key == "upscaleratiooverridevalue")
+					overrideAllVal = val;
+			} else if (section == "qualityoverrides") {
+				if (key == "qualityratiooverrideenabled")
+					qualityOvEn = val;
+				else if (key == "qualityratiodlaa")
+					qDlaa = val;
+				else if (key == "qualityratioquality")
+					qQuality = val;
+				else if (key == "qualityratiobalanced")
+					qBalanced = val;
+				else if (key == "qualityratioperformance")
+					qPerf = val;
+				else if (key == "qualityratioultraperformance")
+					qUltraPerf = val;
+			}
+		}
+
+		// Precedence: 1) Override all, 2) Override per quality preset, 3) Base preset.
+		if (ParseOptiBool(overrideAllEn, false)) {
+			const float r = ParseOptiRatio(overrideAllVal, 1.3f, "UpscaleRatioOverrideValue");
+			out.upscaleRatio = (r <= 1.0f) ? 1.0f : r;
+			out.source = "Override all";
+			out.fromOverride = true;
+			return out;
+		}
+		if (ParseOptiBool(qualityOvEn, false)) {
+			float r = kBaseRatios[preset];
+			switch (preset) {
+			case 0: r = ParseOptiRatio(qDlaa, 1.0f, "QualityRatioDLAA"); break;
+			case 1: r = ParseOptiRatio(qQuality, 1.5f, "QualityRatioQuality"); break;
+			case 2: r = ParseOptiRatio(qBalanced, 1.7f, "QualityRatioBalanced"); break;
+			case 3: r = ParseOptiRatio(qPerf, 2.0f, "QualityRatioPerformance"); break;
+			case 4: r = ParseOptiRatio(qUltraPerf, 3.0f, "QualityRatioUltraPerformance"); break;
+			default: break;
+			}
+			out.upscaleRatio = (r <= 1.0f) ? 1.0f : r;
+			out.source = "Quality override";
+			out.fromOverride = true;
+			return out;
+		}
+		return out;
 	}
 
 	std::string StatusText()

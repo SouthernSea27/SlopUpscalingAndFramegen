@@ -1,6 +1,7 @@
 #include "EnbBridge.h"
 
 #include "Config.h"
+#include "OptiScalerBridge.h"
 #include "Upscaler.h"
 
 #include "ENB/ENBSeriesAPI.h"
@@ -53,7 +54,7 @@ namespace EnbBridge
 		{
 			if (!enb)
 				return;
-			const bool want = Config::Get().forceUnlockFramerate.load();
+			const bool want = !OptiScalerBridge::IsActive() && Config::Get().forceUnlockFramerate.load();
 			if (want == enbLimiterForced)
 				return;
 			if (want) {
@@ -197,6 +198,22 @@ namespace EnbBridge
 			const TwType upscalerType = enb->TwDefineEnum("SlopUpscaling_UpscalerType", kUpscalerEnum, 2);
 			const TwType fsrVerType = enb->TwDefineEnum("SlopUpscaling_FsrVerType", kFsrVersionEnum, 3);
 			const TwType fgType = enb->TwDefineEnum("SlopUpscaling_FgType", kFrameGenEnum, nvidiaUsable ? 3u : 2u);
+
+			if (OptiScalerBridge::IsActive()) {
+				static const char* const kOptiManaged = "Managed by OptiScaler";
+				enb->TwAddVarRO(bar, "SlopUpscaling_OptiStatus", TW_TYPE_CDSTRING, &kOptiManaged,
+					"label='Upscaling / FG' group='Slop Upscaling and Framegen'");
+				enb->TwAddVarCB(bar, "SlopUpscaling_Overlay", TW_TYPE_BOOLCPP, SetBoolAtomic, GetBoolAtomic, &s.showOverlay,
+					"label='Performance Overlay' group='Slop Upscaling and Framegen'");
+				enb->TwAddVarCB(bar, "SlopUpscaling_SharpUI", TW_TYPE_BOOLCPP, SetBoolAtomic, GetBoolAtomic, &s.enbSharpUI,
+					"label='Native-Resolution UI' group='Slop Upscaling and Framegen'");
+				enb->TwAddButton(bar, "SlopUpscaling_Save", OnSaveButton, nullptr,
+					"label='Save Settings' group='Slop Upscaling and Framegen'");
+				enb->TwRefreshBar(bar);
+				uiRegistered = true;
+				logger::info("[ENB] Registered 'Slop Upscaling and Framegen' widget in ENB editor (OptiScaler handover mode)");
+				return;
+			}
 
 			enb->TwAddVarCB(bar, "SlopUpscaling_EnableAA", TW_TYPE_BOOLCPP, SetBoolAtomic, GetBoolAtomic, &s.upscaling,
 				"label='Enable Upscaling / AA' group='Slop Upscaling and Framegen'");

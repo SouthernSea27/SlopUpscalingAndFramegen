@@ -1,0 +1,45 @@
+#pragma once
+// Build B OptiScaler UI: 1:1 copy of OptiScaler 0.9.5's menu layout + Slop handover controls,
+// rendered both inside the SMF OptiScaler tab and as a standalone Insert-key window.
+
+#include "Config.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace OptiScalerMenu
+{
+	struct StatusView
+	{
+		std::string gpu;
+		std::string upscalerProvider;
+		std::string optiScalerStatus;
+		std::string optiScalerRoles;
+		std::vector<std::string> versions;
+		Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
+		bool optiScalerLoaded = false;
+		bool optiScalerFromGameFolder = false;
+		bool optiScalerFeedFsrFg = false;
+		bool optiScalerFgActive = false;
+		bool optiScalerAmdFgDirectWarn = false;
+		bool enb = false;
+		std::uint32_t vendor = 0;
+		std::uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
+		double refresh = 60.0;
+	};
+
+	// Renders the shared OptiScaler UI. When a_standaloneWindow is true, draws the Close button
+	// and calls a_onClose when the user clicks Close or presses Escape/hotkey.
+	void RenderBody(const StatusView& a_st, bool a_standaloneWindow, bool* a_requestClose = nullptr);
+
+	// True while any OptiScaler keybind button is actively capturing a key press.
+	bool IsCapturingKey();
+
+	// Helper for Overlay & Hotkeys tab: renders OptiScaler's own menu hotkey row (synced with [Menu] ShortcutKey).
+	void RenderOptiMenuHotkeyRow();
+
+	// Helper for checking whether [Menu] ShortcutKey is currently enabled (not -1) and its effective VK.
+	bool IsOptiOwnMenuEnabled();
+	int CurrentOptiMenuVk();
+}

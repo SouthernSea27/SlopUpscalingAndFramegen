@@ -83,6 +83,8 @@ namespace OptiScalerIni
 
 	// True if a_entry's current value differs from the value captured on the first Load() of the session.
 	bool DiffersFromStartup(const Entry& a_entry);
+	bool DiffersFromStartup(std::string_view a_section, std::string_view a_key);
+	int ParseVkValue(const std::string& a_iniValue, int a_defaultVk);
 
 	// Updates only [a_section] a_key directly on disk (starting from the current file on disk so unsaved
 	// edits in the OptiScaler tab are neither saved nor lost), then syncs the in-memory entry for that key.

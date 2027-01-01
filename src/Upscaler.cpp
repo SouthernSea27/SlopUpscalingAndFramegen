@@ -362,9 +362,11 @@ float main(VSOut i) : SV_TARGET
 		// Creates the requested backend for this display size; falls back to FSR if it cannot run.
 		bool EnsureBackend(std::uint32_t a_width, std::uint32_t a_height)
 		{
-			std::uint32_t wanted = EnbPresent() ? std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u) :
-			                                      std::min<std::uint32_t>(Config::Get().upscalerBackend.load(), 2u);
-			const bool versionChanged = Config::upscalerVersionDirty.exchange(false);
+			const bool optiActive = OptiScalerBridge::IsActive();
+			std::uint32_t wanted = optiActive ? 0u :
+			                       (EnbPresent() ? std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u) :
+			                                       std::min<std::uint32_t>(Config::Get().upscalerBackend.load(), 2u));
+			const bool versionChanged = !optiActive && Config::upscalerVersionDirty.exchange(false);
 			if (wanted != lastRequestedKind) {
 				failedKindMask &= ~(1u << wanted);  // a fresh choice gets a fresh attempt
 				lastRequestedKind = wanted;
@@ -727,6 +729,8 @@ float main(VSOut i) : SV_TARGET
 		{
 			if (!Interop::IsReady() || d3d11Failed || (failedKindMask & 1u) != 0)
 				return false;
+			if (OptiScalerBridge::IsActive())
+				return Ffx::IsLoaded();
 			if (OptiScalerBridge::WillActivate() && !Ffx::IsLoaded()) {
 				const std::uint32_t wanted = EnbPresent() ? std::min<std::uint32_t>(Config::Get().enbUpscalerBackend.load(), 1u)
 				                                          : std::min<std::uint32_t>(Config::Get().upscalerBackend.load(), 2u);
@@ -805,13 +809,17 @@ float main(VSOut i) : SV_TARGET
 			p.jitterX = -jitterX;
 			p.jitterY = -jitterY;
 			{
-				// ENB profile has its own sharpness.
-				static const bool enb = [] {
-					auto& st = Config::GetStatus();
-					std::scoped_lock lock(st.mutex);
-					return st.enbDetected;
-				}();
-				p.sharpness = enb ? settings.enbSharpness.load() : settings.sharpness.load();
+				if (OptiScalerBridge::IsActive()) {
+					p.sharpness = 0.0f;  // OptiScaler owns sharpening
+				} else {
+					// ENB profile has its own sharpness.
+					static const bool enb = [] {
+						auto& st = Config::GetStatus();
+						std::scoped_lock lock(st.mutex);
+						return st.enbDetected;
+					}();
+					p.sharpness = enb ? settings.enbSharpness.load() : settings.sharpness.load();
+				}
 			}
 			p.frameTimeMs = Game::DeltaTime() * 1000.0f;
 			p.reset = historyReset || resetRequested.exchange(false);
@@ -820,7 +828,7 @@ float main(VSOut i) : SV_TARGET
 			const bool ok = backend->Dispatch(p);
 
 			// DLSS 5 Neural Rendering on the upscaled frame (still linear HDR, before the tone map).
-			if (ok && !EnbPresent() && settings.neuralRendering.load()) {
+			if (ok && !OptiScalerBridge::IsActive() && !EnbPresent() && settings.neuralRendering.load()) {
 				static bool initTried = false;
 				if (!initTried) {
 					initTried = true;
@@ -995,7 +1003,8 @@ float main(VSOut i) : SV_TARGET
 				SwapChain::Marker(SwapChain::MarkerKind::kSimulationStart);
 				// Render smaller (ENB): FSR runs at present on the whole frame; the engine only jitters.
 				presentActive = SwapChain::PresentScaling() && !Game::MenuScene();  // menus: resampled, not jittered
-				frameActive = !SwapChain::PresentScaling() && upscalingAtStartup && settings.upscaling.load() && CanUpscale() && !Game::IsLoading();
+				const bool wantUpscaling = OptiScalerBridge::IsActive() || settings.upscaling.load();
+				frameActive = !SwapChain::PresentScaling() && upscalingAtStartup && wantUpscaling && CanUpscale() && !Game::IsLoading();
 
 				auto* taa = Game::TAAEnabledFlag();
 				if (taa && !savedTAA) {
@@ -1099,7 +1108,7 @@ float main(VSOut i) : SV_TARGET
 				// Diagnostics only: the draw hooks go in when a capture or a pass skip is asked for, never with ENB.
 				if (!EnbPresent() && (PassDump::requested.load() || PassDump::skipPass.load() > 0))
 					PassDump::EnsureHooks();
-				const bool wantFrameGen = SwapChain::IsActive() && Config::Get().frameGeneration.load();
+				const bool wantFrameGen = SwapChain::IsActive() && (OptiScalerBridge::IsActive() ? OptiScalerBridge::ShouldFeedFsrFg() : Config::Get().frameGeneration.load());
 				bool inputsReady = false;
 				CaptureCamera();
 				SwapChain::Marker(SwapChain::MarkerKind::kRenderSubmitStart);
@@ -1240,7 +1249,7 @@ float main(VSOut i) : SV_TARGET
 				original();
 				fxaaFlag = reinterpret_cast<bool*>(REL::RelocationID(513281, 391028).address());
 				originalFxaa = *fxaaFlag;
-				if (Config::Get().upscaling.load())
+				if (OptiScalerBridge::IsActive() || Config::Get().upscaling.load())
 					*fxaaFlag = false;  // FSR replaces it
 			}
 			static inline decltype(&thunk) original = nullptr;

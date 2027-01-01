@@ -502,6 +502,28 @@ namespace OptiScalerIni
 		return a_entry.value != it->second;
 	}
 
+	bool DiffersFromStartup(std::string_view a_section, std::string_view a_key)
+	{
+		if (!g_sessionInitialCaptured)
+			return false;
+		const auto* e = Find(a_section, a_key);
+		if (!e)
+			return false;
+		return DiffersFromStartup(*e);
+	}
+
+	int ParseVkValue(const std::string& a_iniValue, int a_defaultVk)
+	{
+		const std::string v = Lower(Trim(a_iniValue));
+		if (v.empty() || v == "auto")
+			return a_defaultVk;
+		char* end = nullptr;
+		const long code = std::strtol(v.c_str(), &end, 0);
+		if (end == v.c_str())
+			return a_defaultVk;
+		return static_cast<int>(code);
+	}
+
 	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
 		std::string* a_outError)
 	{

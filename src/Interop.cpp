@@ -116,8 +116,7 @@ namespace Interop
 			// Only load it when an NVIDIA backend is selected: its proxies must never reach the AMD/Intel
 			// paths (a proxy queue inside a DXGI swap chain crashes in D3D12Core on the first Present).
 			auto& cfg = Config::Get();
-			const bool wantStreamline = optiActive ? (cfg.upscalerBackend.load() == 2)
-			                                       : (cfg.upscalerBackend.load() == 2 || cfg.frameGenBackend.load() == 2);
+			const bool wantStreamline = !optiActive && (cfg.upscalerBackend.load() == 2 || cfg.frameGenBackend.load() == 2);
 			const bool streamline = wantStreamline && Backends::InitStreamline();
 			{
 				auto& status = Config::GetStatus();

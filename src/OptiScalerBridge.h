@@ -27,12 +27,30 @@ namespace OptiScalerBridge
 	// True once OptiScaler is active and was already loaded from the game folder (not Data\OptiScaler).
 	bool IsLoadedFromGameFolder();
 
-	// True when OptiScaler is active and OptiScaler.ini [FrameGen] FGInput selects FSR-FG (or nofg/auto),
+	// True when OptiScaler is active and OptiScaler.ini [FrameGen] FGInput=fsrfg,
 	// so the plugin should feed its FFX FG + real HUD-less buffer instead of a plain passthrough swap chain.
 	bool ShouldFeedFsrFg();
 
 	// Updates the feed flag if SwapChain::Create() had to fall back to PassthroughFrameGen.
 	void SetFeedFsrFg(bool a_feed);
+
+	// Pre-device startup resolution of ENB render size from OptiScaler.ini ([UpscaleRatio] / [QualityOverrides]).
+	struct RenderSizeResolution
+	{
+		float upscaleRatio = 1.0f;  // >= 1.0 (1.0 = native 100%, 2.0 = 50%)
+		std::string source = "Base preset";
+		bool fromOverride = false;
+	};
+	RenderSizeResolution ResolveStartupRenderSize(std::uint32_t a_basePreset);
+
+	// True if OptiScaler.ini explicitly set [V-Sync] ForceVsync to true or false (not auto/empty).
+	bool HasExplicitForceVsync();
+
+	// True if OptiScaler.ini has frame generation enabled & output configured (used for VSync auto fallback).
+	bool IsIniFgActive();
+
+	// Startup [Menu] ShortcutKey VK code OptiScaler started with (default VK_INSERT = 0x2D; -1 if disabled).
+	int StartupShortcutKeyVk();
 
 	// One-time late check (~present 60): inspects Present (and optional fresh factory) jump targets
 	// to verify OptiScaler actually hooked the swap chain, updating status/log if not.

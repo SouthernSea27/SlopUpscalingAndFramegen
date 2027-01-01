@@ -137,6 +137,30 @@ namespace
 		}
 
 		if (adapter && Interop::Init(*a_device, *a_context, adapter.get())) {
+			const bool optiInCharge = OptiScalerBridge::IsActive();
+			logger::info("[Startup] In charge: {}", optiInCharge ? "OptiScaler" : "Slop Upscaling");
+			if (!SwapChain::PresentScaling()) {
+				std::uint32_t dispW = a_desc->BufferDesc.Width;
+				std::uint32_t dispH = a_desc->BufferDesc.Height;
+				if (optiInCharge) {
+					const auto basePreset = settings.quality.load();
+					const auto res = OptiScalerBridge::ResolveStartupRenderSize(basePreset);
+					const float scale = (res.upscaleRatio > 1.0f) ? (1.0f / res.upscaleRatio) : 1.0f;
+					const std::uint32_t rw = std::max(1u, static_cast<std::uint32_t>(static_cast<float>(dispW) * scale));
+					const std::uint32_t rh = std::max(1u, static_cast<std::uint32_t>(static_cast<float>(dispH) * scale));
+					logger::info("[Startup] Render size: {}x{} ({:.0f}% of {}x{}) [source: {}]",
+						rw, rh, scale * 100.0f, dispW, dispH, res.source);
+					auto& st = Config::GetStatus();
+					std::scoped_lock lock(st.mutex);
+					st.startupRenderSizeSource = res.source;
+				} else {
+					const float scale = settings.upscaling.load() ? Config::QualityRatio(settings.quality.load()) : 1.0f;
+					const std::uint32_t rw = std::max(1u, static_cast<std::uint32_t>(static_cast<float>(dispW) * scale));
+					const std::uint32_t rh = std::max(1u, static_cast<std::uint32_t>(static_cast<float>(dispH) * scale));
+					logger::info("[Startup] Render size: {}x{} ({:.0f}% of {}x{}) [source: Base preset]",
+						rw, rh, scale * 100.0f, dispW, dispH);
+				}
+			}
 			if (auto* swapChain = SwapChain::Create(adapter.get(), *a_desc)) {
 				if (SwapChain::PresentScaling() && settings.enbTextureSharpening.load()) {
 					// log2(render / display): textures sampled for the display resolution. FSR's extra -1 is left out:
@@ -259,7 +283,7 @@ namespace
 			std::scoped_lock lock(st.mutex);
 			enb = st.enbDetected;
 		}
-		const auto quality = s.enbQuality.load();  // ENB profile render size
+		const auto basePreset = s.renderSmallerWithEnb.load() ? std::clamp(s.enbQuality.load(), 1u, 4u) : 0u;
 		const bool optiWillActivate = OptiScalerBridge::WillActivate();
 		bool ffxAvailable = false;
 		if (optiWillActivate) {
@@ -270,27 +294,63 @@ namespace
 		} else {
 			ffxAvailable = Ffx::IsLoaded() && Ffx::HasFrameGeneration();
 		}
-		if (!a_desc || !enb || !s.renderSmallerWithEnb.load() || quality == 0 || !a_desc->Windowed || !ffxAvailable || !s.replaceSwapChain.load() || !Diagnostics::FrameGenConflict().empty()) {
-			if (a_desc && enb && s.renderSmallerWithEnb.load()) {
+
+		// Resolve target upscale ratio:
+		// - OptiScaler enabled: read OptiScaler.ini overrides (Override all -> Quality override -> Base preset).
+		//   Final ratio > 1.0 decides whether to render smaller, even when Base preset is Native.
+		// - OptiScaler off: exact 2.0.95 behavior (render smaller only when renderSmallerWithEnb && enbQuality > 0).
+		float targetUpscaleRatio = 1.0f;
+		std::string sizeSource = "Base preset";
+		if (optiWillActivate) {
+			const auto resolved = OptiScalerBridge::ResolveStartupRenderSize(basePreset);
+			targetUpscaleRatio = resolved.upscaleRatio;
+			sizeSource = resolved.source;
+		} else if (basePreset > 0) {
+			targetUpscaleRatio = 1.0f / Config::QualityRatio(basePreset);
+		}
+
+		const bool wantSmaller = targetUpscaleRatio > 1.0f;
+		const std::string fgConflict = Diagnostics::FrameGenConflict();
+		if (!a_desc || !enb || !wantSmaller || !a_desc->Windowed || !ffxAvailable || !s.replaceSwapChain.load() || !fgConflict.empty()) {
+			if (a_desc && enb && (wantSmaller || s.renderSmallerWithEnb.load())) {
 				const char* reason = "unknown";
-				if (quality == 0)
+				std::string uiReason;
+				if (!wantSmaller) {
 					reason = "Native AA preset";
-				else if (!a_desc->Windowed)
+				} else if (!a_desc->Windowed) {
 					reason = "exclusive fullscreen";
-				else if (!s.replaceSwapChain.load())
+					uiReason = "Exclusive fullscreen - switch Skyrim to Borderless Windowed and restart.";
+				} else if (!s.replaceSwapChain.load()) {
 					reason = "swap chain replacement off";
-				else if (!Diagnostics::FrameGenConflict().empty())
+					uiReason = "'Replace swap chain' is off - enable it in Advanced > Frame Generation & Pacing and restart.";
+				} else if (!fgConflict.empty()) {
 					reason = "FG conflict";
-				else if (!ffxAvailable)
+					uiReason = std::format("Conflicting frame generator ({}) - remove it and restart.", fgConflict);
+				} else if (!ffxAvailable) {
 					reason = optiWillActivate ? "FSR DLLs missing in OptiScaler mode" : "FSR/FG not loaded";
+					uiReason = "AMD FSR runtime DLLs are missing - reinstall Slop Upscaling and restart.";
+				}
 				logger::info("[Scale] Render smaller not used ({})", reason);
+				if (!uiReason.empty()) {
+					auto& st = Config::GetStatus();
+					std::scoped_lock lock(st.mutex);
+					st.scaleRefusalReason = uiReason;
+				}
+			}
+			if (a_desc && enb && optiWillActivate) {
+				logger::info("[Startup] Render size: {}x{} (100% of {}x{}) [source: {}]",
+					a_desc->BufferDesc.Width, a_desc->BufferDesc.Height,
+					a_desc->BufferDesc.Width, a_desc->BufferDesc.Height, sizeSource);
+				auto& st = Config::GetStatus();
+				std::scoped_lock lock(st.mutex);
+				st.startupRenderSizeSource = sizeSource;
 			}
 			return gameImportTarget(a_adapter, a_driverType, a_software, a_flags, a_levels, a_levelCount, a_sdkVersion, a_desc, a_swapChain, a_device, a_level, a_context);
 		}
 
 		const std::uint32_t displayW = a_desc->BufferDesc.Width;
 		const std::uint32_t displayH = a_desc->BufferDesc.Height;
-		const float ratio = Config::QualityRatio(quality);
+		const float ratio = 1.0f / targetUpscaleRatio;
 		const std::uint32_t renderW = std::max(320u, static_cast<std::uint32_t>(static_cast<float>(displayW) * ratio)) & ~1u;
 		const std::uint32_t renderH = std::max(180u, static_cast<std::uint32_t>(static_cast<float>(displayH) * ratio)) & ~1u;
 
@@ -314,7 +374,13 @@ namespace
 			if (auto* h = prefs->GetSetting("iSize H:Display"))
 				h->data.i = static_cast<std::int32_t>(renderH);
 		}
+		{
+			auto& st = Config::GetStatus();
+			std::scoped_lock lock(st.mutex);
+			st.startupRenderSizeSource = sizeSource;
+		}
 		logger::info("[Scale] Render smaller: {}x{} -> game and ENB render at {}x{} ({:.0f}%)", displayW, displayH, renderW, renderH, ratio * 100.0f);
+		logger::info("[Startup] Render size: {}x{} ({:.0f}% of {}x{}) [source: {}]", renderW, renderH, ratio * 100.0f, displayW, displayH, sizeSource);
 		return gameImportTarget(a_adapter, a_driverType, a_software, a_flags, a_levels, a_levelCount, a_sdkVersion, &reduced, a_swapChain, a_device, a_level, a_context);
 	}
 
@@ -434,9 +500,14 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	Config::Load();
 	Config::StartAutoSaveWorker();
-	if (Config::Get().spoofNvidia.load())
-		Spoof::Install();
-	if (!OptiScalerBridge::WillActivate()) {
+	const bool optiWillActivateAtLoad = OptiScalerBridge::WillActivate();
+	if (Config::Get().spoofNvidia.load()) {
+		if (!optiWillActivateAtLoad)
+			Spoof::Install();
+		else
+			logger::info("[Spoof] Skipped while OptiScaler is enabled (OptiScaler handles its own spoofing)");
+	}
+	if (!optiWillActivateAtLoad) {
 		Ffx::Load();
 		auto& status = Config::GetStatus();
 		std::scoped_lock lock(status.mutex);
