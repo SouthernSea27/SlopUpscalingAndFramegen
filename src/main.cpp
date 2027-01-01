@@ -139,7 +139,13 @@ namespace
 		if (adapter && Interop::Init(*a_device, *a_context, adapter.get())) {
 			const bool optiInCharge = OptiScalerBridge::IsActive();
 			logger::info("[Startup] In charge: {}", optiInCharge ? "OptiScaler" : "Slop Upscaling");
-			if (!SwapChain::PresentScaling()) {
+			bool enbDetected = false;
+			{
+				auto& st = Config::GetStatus();
+				std::scoped_lock lock(st.mutex);
+				enbDetected = st.enbDetected;
+			}
+			if (!SwapChain::PresentScaling() && !enbDetected) {
 				std::uint32_t dispW = a_desc->BufferDesc.Width;
 				std::uint32_t dispH = a_desc->BufferDesc.Height;
 				if (optiInCharge) {

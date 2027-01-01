@@ -149,6 +149,7 @@ namespace Menu
 			v.upscalerProvider = a_st.upscalerProvider;
 			v.optiScalerStatus = a_st.optiScalerStatus;
 			v.optiScalerRoles = a_st.optiScalerRoles;
+			v.scaleRefusalReason = a_st.scaleRefusalReason;
 			v.versions = a_st.versions;
 			v.optiScalerState = a_st.optiScalerState;
 			v.optiScalerLoaded = a_st.optiScalerLoaded;
@@ -533,6 +534,11 @@ namespace Menu
 				if (a_st.dw > 0 && a_st.rw > 0) {
 					const int pct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_st.rw) / static_cast<double>(a_st.dw)));
 					ImGui::Text("Render size: %ux%u (%d%% of %ux%u)", a_st.rw, a_st.rh, pct, a_st.dw, a_st.dh);
+				}
+				if (!a_st.scaleRefusalReason.empty()) {
+					ImGui::PushStyleColor(ImGuiCol_Text, kYellow);
+					ImGui::TextWrapped("Render smaller inactive: %s", a_st.scaleRefusalReason.c_str());
+					ImGui::PopStyleColor();
 				}
 				if (!a_st.optiScalerRoles.empty()) {
 					ImGui::Text("Active: %s", a_st.optiScalerRoles.c_str());
@@ -978,8 +984,10 @@ namespace Menu
 
 			ImGui::Spacing();
 			ImGui::SeparatorText("Hotkeys");
-			if (Hotkeys::IsCapturing())
+			if (Hotkeys::IsCapturing()) {
+				Hotkeys::PollCapture();
 				ImGui::TextColored(kYellow, "Press one or two keys... (Esc cancels)");
+			}
 			if (const auto err = Hotkeys::LastCaptureError(); !err.empty())
 				ImGui::TextColored(kRed, "%s", err.c_str());
 			HotkeyRow("Toggle frame generation", s.toggleFrameGeneration);
@@ -1350,8 +1358,24 @@ namespace Menu
 		// ---- Standalone OptiScaler Window (opened via Insert / SMF AddWindow) -----------------
 		void __stdcall RenderOptiScalerWindow()
 		{
-			if (!optiWindow || !optiWindow->IsOpen.load())
+			static bool wasOpen = false;
+			static bool hotkeyWasDown = true;
+			static ImVec2 lastVpSize{ 0.0f, 0.0f };
+
+			const bool isOpenNow = optiWindow && optiWindow->IsOpen.load();
+			if (!isOpenNow) {
+				if (wasOpen) {
+					wasOpen = false;
+					hotkeyWasDown = true;
+					Hotkeys::NotifyMenuTransition();
+				}
 				return;
+			}
+			if (!wasOpen) {
+				wasOpen = true;
+				hotkeyWasDown = true;
+				Hotkeys::NotifyMenuTransition();
+			}
 
 			const auto st = CopyStatus();
 			if (!st.optiScalerFromGameFolder)
@@ -1359,7 +1383,6 @@ namespace Menu
 
 			// Handle toggle-close via Slop's window hotkey inside the window (in case SMF consumes
 			// input events before BSInputDeviceManager while an SMF window is open).
-			static bool hotkeyWasDown = true;
 			{
 				const auto hk = Config::ReadHotkey(Config::Get().openOptiScalerWindow);
 				const int vk1 = Config::DirectInputToVk(hk.key1);
@@ -1369,7 +1392,9 @@ namespace Menu
 				const bool downNow = (vk1 > 0) && d1 && d2;
 				if (downNow && !hotkeyWasDown && !OptiScalerMenu::IsCapturingKey() && !Hotkeys::IsCapturing() && !ImGui::IsAnyItemActive()) {
 					hotkeyWasDown = true;
+					wasOpen = false;
 					optiWindow->IsOpen = false;
+					Hotkeys::NotifyMenuTransition();
 					return;
 				}
 				hotkeyWasDown = downNow;
@@ -1377,17 +1402,31 @@ namespace Menu
 
 			ImVec2 vpPos{ 0.0f, 0.0f };
 			ImVec2 vpSize{ 1920.0f, 1080.0f };
-			if (auto* vp = ImGui::GetMainViewport()) {
+			if (auto* vp = ImGui::GetMainViewport(); vp && vp->Size.x > 100.0f && vp->Size.y > 100.0f) {
 				vpPos = vp->Pos;
 				vpSize = vp->Size;
-			} else if (auto* io = ImGui::GetIO()) {
+			} else if (auto* io = ImGui::GetIO(); io && io->DisplaySize.x > 100.0f && io->DisplaySize.y > 100.0f) {
 				vpSize = io->DisplaySize;
 			}
-			const ImVec2 center{ vpPos.x + vpSize.x * 0.5f, vpPos.y + vpSize.y * 0.5f };
-			const ImVec2 initSize{ std::min(vpSize.x * 0.80f, 1080.0f), std::min(vpSize.y * 0.86f, 840.0f) };
-			ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2{ 0.5f, 0.5f });
-			ImGui::SetNextWindowSize(initSize, ImGuiCond_FirstUseEver);
 
+			const bool smallViewport = (vpSize.x < 1200.0f || vpSize.y < 700.0f);
+			const float maxW = std::max(320.0f, vpSize.x - 16.0f);
+			const float maxH = std::max(240.0f, vpSize.y - 16.0f);
+			const ImVec2 initSize = smallViewport
+				? ImVec2{ std::max(320.0f, vpSize.x - 24.0f), std::max(240.0f, vpSize.y - 24.0f) }
+				: ImVec2{ std::min(vpSize.x * 0.86f, 1120.0f), std::min(vpSize.y * 0.88f, 860.0f) };
+			const ImVec2 center{ vpPos.x + vpSize.x * 0.5f, vpPos.y + vpSize.y * 0.5f };
+
+			const bool vpChanged = (std::fabs(vpSize.x - lastVpSize.x) > 1.0f || std::fabs(vpSize.y - lastVpSize.y) > 1.0f);
+			const ImGuiCond cond = (vpChanged || smallViewport) ? ImGuiCond_Appearing : ImGuiCond_FirstUseEver;
+			if (vpChanged)
+				lastVpSize = vpSize;
+
+			ImGui::SetNextWindowSizeConstraints(ImVec2{ std::min(320.0f, maxW), std::min(240.0f, maxH) }, ImVec2{ maxW, maxH });
+			ImGui::SetNextWindowPos(center, vpChanged ? ImGuiCond_Always : cond, ImVec2{ 0.5f, 0.5f });
+			ImGui::SetNextWindowSize(initSize, vpChanged ? ImGuiCond_Always : cond);
+
+			ScopedSlopDarkTheme theme;
 			bool open = true;
 			bool closeReq = false;
 			if (ImGui::Begin("OptiScaler settings (Slop Upscaling)###SlopOptiStandaloneWin", &open, ImGuiWindowFlags_NoCollapse)) {
@@ -1396,8 +1435,10 @@ namespace Menu
 			ImGui::End();
 
 			if (!open || closeReq) {
+				wasOpen = false;
 				optiWindow->IsOpen = false;
 				hotkeyWasDown = true;
+				Hotkeys::NotifyMenuTransition();
 			}
 		}
 
@@ -1734,7 +1775,10 @@ namespace Menu
 
 		void __stdcall RenderSettings()
 		{
-			lastSmfMainMenuMs = GetTickCount64();
+			const std::uint64_t nowMs = GetTickCount64();
+			const std::uint64_t prevMs = lastSmfMainMenuMs.exchange(nowMs);
+			if (prevMs == 0 || (nowMs - prevMs) >= 250)
+				Hotkeys::NotifyMenuTransition();
 			const auto st = CopyStatus();
 			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
@@ -1783,6 +1827,7 @@ namespace Menu
 		if (!optiWindow)
 			return;
 		optiWindow->IsOpen = !optiWindow->IsOpen.load();
+		Hotkeys::NotifyMenuTransition();
 	}
 
 	void OpenOptiScalerWindow()
@@ -1790,6 +1835,7 @@ namespace Menu
 		if (!optiWindow)
 			return;
 		optiWindow->IsOpen = true;
+		Hotkeys::NotifyMenuTransition();
 	}
 
 	bool IsOptiScalerWindowOpen()

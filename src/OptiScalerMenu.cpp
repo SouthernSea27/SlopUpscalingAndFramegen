@@ -37,6 +37,8 @@ namespace OptiScalerMenu
 		std::string g_capturingKeybind;       // e.g. "ShortcutKey", "FpsShortcutKey", ...
 		bool g_capturingDirectDisk = false;   // true when capturing ShortcutKey from top strip / Overlay tab
 		std::string g_hotkeyCollisionMsg;
+		std::uint64_t g_hotkeyCollisionMs = 0;
+		constexpr std::uint64_t kClashAutoClearMs = 4500;
 		std::uint64_t g_lastDrawMs = 0;
 
 		// Pending-choice buffers (matching OptiScaler's Change Upscaler / Apply Change / Apply Limit buttons).
@@ -50,6 +52,7 @@ namespace OptiScalerMenu
 		// Active font scale for tooltips inside this frame.
 		float g_activeFontScale = 1.0f;
 		float g_uiScale = 1.0f;
+		float g_fontFactor = 1.0f;
 
 		std::string LowerStr(std::string_view a_s)
 		{
@@ -173,69 +176,25 @@ namespace OptiScalerMenu
 			}
 		}
 
-		// ---- OptiScaler Theme Scope (Section 5) -----------------------------------------------
+		// ---- Responsive Layout & Scaling Scope (preserves SMF / Slop dark theme colors) -------
 		struct OptiThemeScope
 		{
-			int pushedColors = 0;
 			int pushedVars = 0;
 
-			OptiThemeScope(float a_displayH)
+			OptiThemeScope(float a_viewportW, float a_viewportH)
 			{
-				const bool light = ReadBool("Menu", "LightTheme", false);
-				const float accR = std::clamp(ReadFloat("Menu", "AccentColorR", 0.00f), 0.0f, 1.0f);
-				const float accG = std::clamp(ReadFloat("Menu", "AccentColorG", 0.40f), 0.0f, 1.0f);
-				const float accB = std::clamp(ReadFloat("Menu", "AccentColorB", 0.77f), 0.0f, 1.0f);
-				const float bgR = std::clamp(ReadFloat("Menu", "BGColorR", light ? 0.94f : 0.00f), 0.0f, 1.0f);
-				const float bgG = std::clamp(ReadFloat("Menu", "BGColorG", light ? 0.94f : 0.00f), 0.0f, 1.0f);
-				const float bgB = std::clamp(ReadFloat("Menu", "BGColorB", light ? 0.94f : 0.00f), 0.0f, 1.0f);
-				const float bgA = std::clamp(ReadFloat("Menu", "BGColorA", 0.99f), 0.1f, 1.0f);
-
-				// Scale formula matching OptiScaler (designed at 14 px, scaled by height / 1080 * [Menu] Scale).
-				const float baseH = a_displayH > 100.0f ? a_displayH : 1080.0f;
+				const float vpW = a_viewportW > 100.0f ? a_viewportW : 1920.0f;
+				const float vpH = a_viewportH > 100.0f ? a_viewportH : 1080.0f;
 				const float iniScale = ReadFloat("Menu", "Scale", 1.0f);
 				const float clampedIniScale = std::clamp(iniScale, 0.5f, 2.0f);
-				g_uiScale = std::clamp((baseH / 1080.0f) * clampedIniScale, 0.75f, 2.25f);
+				const float baseScale = std::min(vpW / 1920.0f, vpH / 1080.0f);
+				g_uiScale = std::clamp(baseScale * clampedIniScale, 0.65f, 2.25f);
+
+				// Readable minimum font size floor (11.5 px) scaled from the actual draw viewport.
 				const float curFontSize = std::max(10.0f, ImGui::GetFontSize());
-				const float targetPx = 14.0f * g_uiScale;
-				g_activeFontScale = std::clamp(targetPx / curFontSize, 0.55f, 1.50f);
-
-				auto mul = [](float v, float f) { return std::clamp(v * f, 0.0f, 1.0f); };
-				const ImVec4 accent{ accR, accG, accB, 1.0f };
-				const ImVec4 accentHover{ mul(accR, 1.25f) + 0.06f, mul(accG, 1.25f) + 0.06f, mul(accB, 1.25f) + 0.06f, 1.0f };
-				const ImVec4 accentActive{ mul(accR, 1.45f) + 0.10f, mul(accG, 1.45f) + 0.10f, mul(accB, 1.45f) + 0.10f, 1.0f };
-				const ImVec4 accentDim{ accR * 0.65f, accG * 0.65f, accB * 0.65f, 0.85f };
-				const ImVec4 bgCol{ bgR, bgG, bgB, bgA };
-				const ImVec4 frameCol = light ? ImVec4{ 0.84f, 0.84f, 0.86f, 1.0f } : ImVec4{ 0.11f, 0.11f, 0.12f, 1.0f };
-				const ImVec4 frameHover = light ? ImVec4{ 0.78f, 0.80f, 0.85f, 1.0f } : ImVec4{ 0.18f, 0.19f, 0.21f, 1.0f };
-				const ImVec4 frameActive = light ? ImVec4{ 0.72f, 0.76f, 0.84f, 1.0f } : ImVec4{ 0.22f, 0.24f, 0.28f, 1.0f };
-				const ImVec4 textCol = light ? ImVec4{ 0.08f, 0.08f, 0.08f, 1.0f } : ImVec4{ 0.94f, 0.94f, 0.94f, 1.0f };
-				const ImVec4 textDis = light ? ImVec4{ 0.45f, 0.45f, 0.45f, 1.0f } : ImVec4{ 0.50f, 0.50f, 0.50f, 1.0f };
-
-				auto pushCol = [&](ImGuiCol idx, const ImVec4& c) {
-					ImGui::PushStyleColor(idx, c);
-					++pushedColors;
-				};
-				pushCol(ImGuiCol_WindowBg, bgCol);
-				pushCol(ImGuiCol_ChildBg, bgCol);
-				pushCol(ImGuiCol_PopupBg, ImVec4{ bgR, bgG, bgB, 0.98f });
-				pushCol(ImGuiCol_Text, textCol);
-				pushCol(ImGuiCol_TextDisabled, textDis);
-				pushCol(ImGuiCol_Border, ImVec4{ 0.28f, 0.28f, 0.30f, 0.65f });
-				pushCol(ImGuiCol_FrameBg, frameCol);
-				pushCol(ImGuiCol_FrameBgHovered, frameHover);
-				pushCol(ImGuiCol_FrameBgActive, frameActive);
-				pushCol(ImGuiCol_TitleBg, accentDim);
-				pushCol(ImGuiCol_TitleBgActive, accent);
-				pushCol(ImGuiCol_Header, accentDim);
-				pushCol(ImGuiCol_HeaderHovered, accentHover);
-				pushCol(ImGuiCol_HeaderActive, accentActive);
-				pushCol(ImGuiCol_Button, accentDim);
-				pushCol(ImGuiCol_ButtonHovered, accentHover);
-				pushCol(ImGuiCol_ButtonActive, accentActive);
-				pushCol(ImGuiCol_CheckMark, accentHover);
-				pushCol(ImGuiCol_SliderGrab, accent);
-				pushCol(ImGuiCol_SliderGrabActive, accentActive);
-				pushCol(ImGuiCol_Separator, ImVec4{ 0.32f, 0.32f, 0.36f, 0.60f });
+				const float targetPx = std::max(11.5f, 14.0f * g_uiScale);
+				g_fontFactor = targetPx / 14.0f;
+				g_activeFontScale = std::clamp(targetPx / curFontSize, 0.50f, 1.50f);
 
 				auto pushVarF = [&](ImGuiStyleVar idx, float v) {
 					ImGui::PushStyleVar(idx, v);
@@ -245,10 +204,9 @@ namespace OptiScalerMenu
 					ImGui::PushStyleVar(idx, v);
 					++pushedVars;
 				};
-				pushVarF(ImGuiStyleVar_FrameRounding, 2.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_GrabRounding, 2.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_ChildRounding, 2.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_FrameBorderSize, 0.0f);
+				pushVarF(ImGuiStyleVar_FrameRounding, 3.0f * g_uiScale);
+				pushVarF(ImGuiStyleVar_GrabRounding, 3.0f * g_uiScale);
+				pushVarF(ImGuiStyleVar_ChildRounding, 3.0f * g_uiScale);
 				pushVarF(ImGuiStyleVar_ScrollbarSize, 10.0f * g_uiScale);
 				pushVarF(ImGuiStyleVar_GrabMinSize, 10.0f * g_uiScale);
 				pushVarV(ImGuiStyleVar_FramePadding, ImVec2{ 4.0f * g_uiScale, 3.0f * g_uiScale });
@@ -262,9 +220,51 @@ namespace OptiScalerMenu
 			{
 				ImGui::SetWindowFontScale(1.0f);
 				ImGui::PopStyleVar(pushedVars);
-				ImGui::PopStyleColor(pushedColors);
 			}
 		};
+
+		float CalcTextW(const char* a_text)
+		{
+			if (!a_text || a_text[0] == '\0')
+				return 0.0f;
+			ImVec2 sz{};
+			ImGui::CalcTextSize(&sz, a_text, nullptr, true, -1.0f);
+			return sz.x;
+		}
+
+		float CalcButtonW(const char* a_label)
+		{
+			return CalcTextW(a_label) + 12.0f * g_uiScale;
+		}
+
+		float CalcCheckboxW(const char* a_label, bool a_withHelpMarker = false)
+		{
+			const float frameH = ImGui::GetFontSize() + 6.0f * g_uiScale;
+			float w = frameH + 6.0f * g_uiScale + CalcTextW(a_label);
+			if (a_withHelpMarker)
+				w += 4.0f * g_uiScale + CalcTextW("(?)");
+			return w;
+		}
+
+		void SameLineIfFits(float a_neededW, float a_spacing = -1.0f)
+		{
+			const float sp = (a_spacing >= 0.0f) ? a_spacing : (8.0f * g_uiScale);
+			ImGui::SameLine(0.0f, sp);
+			ImVec2 rem{};
+			ImGui::GetContentRegionAvail(&rem);
+			if (rem.x < a_neededW)
+				ImGui::NewLine();
+		}
+
+		float ClampItemWidth(float a_desiredPx)
+		{
+			ImVec2 avail{};
+			ImGui::GetContentRegionAvail(&avail);
+			const float scaled = a_desiredPx * g_uiScale;
+			if (avail.x <= 40.0f)
+				return scaled;
+			return std::min(scaled, std::max(60.0f, avail.x * 0.62f));
+		}
 
 		// ---- Widget Helpers (Section 6) -------------------------------------------------------
 		bool OptiCheckbox(std::string_view a_sec, std::string_view a_key, const char* a_label,
@@ -412,7 +412,7 @@ namespace OptiScalerMenu
 			bool changed = false;
 			ImGui::BeginDisabled(a_disabled);
 			if (a_width > 0.0f)
-				ImGui::SetNextItemWidth(a_width * g_uiScale);
+				ImGui::SetNextItemWidth(ClampItemWidth(a_width));
 			const std::string id = std::format("{}##opti_{}_{}", a_label, a_sec, a_key);
 			if (ImGui::BeginCombo(id.c_str(), preview)) {
 				for (const auto& c : a_choices) {
@@ -466,9 +466,11 @@ namespace OptiScalerMenu
 				g_hotkeyCollisionMsg = std::format("Cannot use {} - Slop's OptiScaler window already uses {}.",
 					OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(a_newVk)),
 					Config::HotkeyName(s.openOptiScalerWindow));
+				g_hotkeyCollisionMs = GetTickCount64();
 				return false;
 			}
 			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
 			const std::string formatted = (a_newVk < 0) ? "-1" : OptiScalerIni::FormatVkValue(a_newVk);
 			if (a_newVk > 0) {
 				s.optiScalerLastShortcutKey = a_newVk;
@@ -756,6 +758,17 @@ namespace OptiScalerMenu
 			ImGui::SameLine();
 			ImGui::TextColored(kYellow, "[restart]");
 		}
+		const std::uint64_t nowMs = GetTickCount64();
+		if (!g_hotkeyCollisionMsg.empty() && g_hotkeyCollisionMs != 0 && (nowMs - g_hotkeyCollisionMs) >= kClashAutoClearMs) {
+			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
+		}
+		if ((ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) &&
+		    !g_hotkeyCollisionMsg.empty() && (nowMs - g_hotkeyCollisionMs) > 250) {
+			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
+		}
+
 		if (!g_hotkeyCollisionMsg.empty())
 			ImGui::TextColored(kRed, "%s", g_hotkeyCollisionMsg.c_str());
 		ImGui::PopID();
@@ -772,10 +785,33 @@ namespace OptiScalerMenu
 		}
 		g_lastDrawMs = nowMs;
 
-		ProcessKeybindCapture();
+		// Auto-clear hotkey clash messages on timeout (4.5s) or next UI click/interaction.
+		if (!g_hotkeyCollisionMsg.empty() && g_hotkeyCollisionMs != 0 && (nowMs - g_hotkeyCollisionMs) >= kClashAutoClearMs) {
+			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
+		}
+		if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+			if (!g_hotkeyCollisionMsg.empty() && (nowMs - g_hotkeyCollisionMs) > 250) {
+				g_hotkeyCollisionMsg.clear();
+				g_hotkeyCollisionMs = 0;
+			}
+			Hotkeys::ClearCaptureError();
+		}
 
-		const float displayH = a_st.dh > 0 ? static_cast<float>(a_st.dh) : 1080.0f;
-		OptiThemeScope theme(displayH);
+		ProcessKeybindCapture();
+		if (Hotkeys::IsCapturing())
+			Hotkeys::PollCapture();
+
+		// Scale from the actual ImGui draw viewport size (not full monitor height).
+		ImVec2 vpSize{ 1920.0f, 1080.0f };
+		if (auto* vp = ImGui::GetMainViewport(); vp && vp->Size.x > 100.0f && vp->Size.y > 100.0f) {
+			vpSize = vp->Size;
+		} else if (auto* io = ImGui::GetIO(); io && io->DisplaySize.x > 100.0f && io->DisplaySize.y > 100.0f) {
+			vpSize = io->DisplaySize;
+		} else if (a_st.dw > 0 && a_st.dh > 0) {
+			vpSize = ImVec2{ static_cast<float>(a_st.dw), static_cast<float>(a_st.dh) };
+		}
+		OptiThemeScope theme(vpSize.x, vpSize.y);
 
 		if (!g_pendingInitialized && OptiScalerIni::IsLoaded())
 			SyncPendingFromIni();
@@ -799,7 +835,7 @@ namespace OptiScalerMenu
 			}
 			ShowScaledTooltip("Loads Data\\OptiScaler\\OptiScaler.asi and hands off upscaling & frame generation to OptiScaler (restart required).");
 
-			ImGui::SameLine(0.0f, 12.0f * g_uiScale);
+			SameLineIfFits(CalcCheckboxW("Keep OptiScaler's own menu too", true), 12.0f * g_uiScale);
 			bool keepOwn = IsOptiOwnMenuEnabled();
 			ImGui::BeginDisabled(!OptiScalerIni::IsLoaded());
 			if (ImGui::Checkbox("Keep OptiScaler's own menu too##optiKeepOwn", &keepOwn)) {
@@ -822,31 +858,41 @@ namespace OptiScalerMenu
 			ImGui::EndDisabled();
 			HelpMarker("OptiScaler's own menu applies many settings instantly. Ours needs a restart. Turn this off to use only ours.\nChanges only [Menu] ShortcutKey (never sets OverlayMenu=false).");
 
-			ImGui::SameLine(0.0f, 12.0f * g_uiScale);
 			const bool toggledRestart = (s.optiScaler.load() != Config::Startup().optiScaler);
+			std::string statusText;
+			ImVec4 statusColor = kGrey;
 			if (toggledRestart) {
 				const char* nowWho = a_st.optiScalerLoaded ? "OptiScaler" : "Slop";
 				const char* nextWho = s.optiScaler.load() ? "OptiScaler" : "Slop";
-				ImGui::TextColored(kYellow, "In charge now: %s | After restart: %s", nowWho, nextWho);
+				statusText = std::format("In charge now: {} | After restart: {}", nowWho, nextWho);
+				statusColor = kYellow;
 			} else if (a_st.optiScalerAmdFgDirectWarn) {
-				ImGui::TextColored(kYellow, "Warning: AMD FG running directly (OptiScaler not in FG path)");
+				statusText = "Warning: AMD FG running directly (OptiScaler not in FG path)";
+				statusColor = kYellow;
 			} else if (a_st.optiScalerLoaded && a_st.optiScalerState == Config::OptiScalerState::kOk) {
-				ImGui::TextColored(kGreen, "OptiScaler is in charge");
+				statusText = "OptiScaler is in charge";
+				statusColor = kGreen;
 			} else if (a_st.optiScalerLoaded) {
-				ImGui::TextColored(kYellow, "%s", a_st.optiScalerStatus.c_str());
+				statusText = a_st.optiScalerStatus;
+				statusColor = kYellow;
 			} else {
-				ImGui::TextColored(kGrey, "Slop is in charge (%s)", a_st.optiScalerStatus.c_str());
+				statusText = std::format("Slop is in charge ({})", a_st.optiScalerStatus);
+				statusColor = kGrey;
 			}
+			SameLineIfFits(CalcTextW(statusText.c_str()) + 4.0f * g_uiScale, 12.0f * g_uiScale);
+			ImGui::TextColored(statusColor, "%s", statusText.c_str());
 
-			// Right-aligned buttons: Apply Skyrim Safe Defaults + Reload
+			// Right-aligned buttons: Apply Skyrim Safe Defaults + Reload (wraps cleanly onto next row if narrow)
 			if (OptiScalerIni::IsLoaded()) {
-				const float btnsW = 240.0f * g_uiScale;
-				ImVec2 avail{};
-				ImGui::GetContentRegionAvail(&avail);
-				if (avail.x > btnsW)
-					ImGui::SameLine(ImGui::GetWindowWidth() - btnsW - 14.0f * g_uiScale);
-				else
-					ImGui::SameLine();
+				const float btnsW = CalcButtonW("Apply Skyrim Safe Defaults") + 6.0f * g_uiScale + CalcButtonW("Reload");
+				ImGui::SameLine(0.0f, 12.0f * g_uiScale);
+				ImVec2 rem{};
+				ImGui::GetContentRegionAvail(&rem);
+				if (rem.x >= btnsW) {
+					ImGui::SameLine(ImGui::GetCursorPosX() + (rem.x - btnsW));
+				} else {
+					ImGui::NewLine();
+				}
 
 				if (ImGui::Button("Apply Skyrim Safe Defaults##optiSafeBtn")) {
 					OptiScalerIni::ApplySkyrimDefaults(a_st.vendor);
@@ -864,7 +910,7 @@ namespace OptiScalerMenu
 					"  [Hotfix] ManualInputPolling=true\n"
 					"  [Log] LogToFile=true, LogLevel=2");
 
-				ImGui::SameLine();
+				ImGui::SameLine(0.0f, 6.0f * g_uiScale);
 				if (ImGui::Button("Reload##optiReloadBtn")) {
 					OptiScalerIni::Load();
 					SyncPendingFromIni();
@@ -890,16 +936,18 @@ namespace OptiScalerMenu
 			}
 			ShowScaledTooltip("Click to rebind Slop's standalone OptiScaler window hotkey (1 or 2 keys, applies immediately).");
 
-			ImGui::SameLine(0.0f, 14.0f * g_uiScale);
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted("OptiScaler's own menu:");
-			ImGui::SameLine();
 			const bool ownOn = IsOptiOwnMenuEnabled();
 			const int optiVk = CurrentOptiMenuVk();
 			const bool capOpti = (g_capturingKeybind == "ShortcutKey");
-			ImGui::BeginDisabled(!OptiScalerIni::IsLoaded() || !ownOn);
 			const std::string optiKeyLabel = !ownOn ? "Off"
 			                                        : (capOpti ? "Press key... (Esc)" : OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+			const float optiHkGroupW = CalcTextW("OptiScaler's own menu:") + 6.0f * g_uiScale + CalcButtonW(optiKeyLabel.c_str()) +
+			                           (OptiScalerIni::DiffersFromStartup("Menu", "ShortcutKey") ? (6.0f * g_uiScale + CalcTextW("restart")) : 0.0f);
+			SameLineIfFits(optiHkGroupW, 14.0f * g_uiScale);
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted("OptiScaler's own menu:");
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!OptiScalerIni::IsLoaded() || !ownOn);
 			if (ImGui::Button(std::format("{}##optiMenuHk", optiKeyLabel).c_str())) {
 				if (capOpti) {
 					g_capturingKeybind.clear();
@@ -908,6 +956,7 @@ namespace OptiScalerMenu
 					g_capturingKeybind = "ShortcutKey";
 					g_capturingDirectDisk = true;
 					g_hotkeyCollisionMsg.clear();
+					g_hotkeyCollisionMs = 0;
 				}
 			}
 			ImGui::EndDisabled();
@@ -921,15 +970,16 @@ namespace OptiScalerMenu
 			const int startupOptiVk = OptiScalerBridge::StartupShortcutKeyVk();
 			const bool startupCollision = a_st.optiScalerLoaded && startupOptiVk > 0 && Config::HotkeyContainsVk(s.openOptiScalerWindow, startupOptiVk);
 			if (!a_standaloneWindow && a_st.optiScalerLoaded && startupCollision) {
-				ImGui::SameLine(0.0f, 12.0f * g_uiScale);
+				SameLineIfFits(CalcButtonW("Open Window"), 12.0f * g_uiScale);
 				if (ImGui::SmallButton("Open Window##optiOpenWinFallback"))
 					Menu::OpenOptiScalerWindow();
 				ShowScaledTooltip("OptiScaler still owns this hotkey until restart; use this button to open the standalone window now.");
 			}
 
-			// Line 3: One message at a time (conflict / error / Agility / dual INI / external change / unsaved / saved)
+			// Line 3: One message at a time (clash / error / external change / same-key / Agility / dual INI / unsaved / status / saved)
 			const bool sameKeyNow = ownOn && optiVk > 0 && Config::HotkeyContainsVk(s.openOptiScalerWindow, optiVk);
 			const std::string hkErr = Hotkeys::LastCaptureError();
+			const bool iniDirty = OptiScalerIni::IsLoaded() && OptiScalerIni::IsDirty();
 			if (!g_hotkeyCollisionMsg.empty()) {
 				ImGui::TextColored(kRed, "%s", g_hotkeyCollisionMsg.c_str());
 			} else if (!hkErr.empty()) {
@@ -940,7 +990,7 @@ namespace OptiScalerMenu
 				if (ImGui::SmallButton("Overwrite##optiOver")) {
 					if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
 						g_externalConflict = false;
-						g_statusMsg = "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.";
+						g_statusMsg.clear();
 						g_statusIsErr = false;
 					} else {
 						g_statusMsg = OptiScalerIni::LastError();
@@ -968,10 +1018,13 @@ namespace OptiScalerMenu
 				ImGui::TextColored(kYellow, "Note: OptiScaler is loaded from the game folder. This UI edits Data\\OptiScaler\\OptiScaler.ini.");
 			} else if (OptiScalerIni::HasDualIni()) {
 				ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
-			} else if (!g_statusMsg.empty()) {
-				ImGui::TextColored(g_statusIsErr ? kRed : kYellow, "%s", g_statusMsg.c_str());
-			} else if (OptiScalerIni::IsLoaded() && OptiScalerIni::IsDirty()) {
+			} else if (g_statusIsErr && !g_statusMsg.empty()) {
+				ImGui::TextColored(kRed, "%s", g_statusMsg.c_str());
+			} else if (iniDirty) {
+				// Strict priority: unsaved edits always replace "Saved".
 				ImGui::TextColored(kYellow, "Unsaved changes: save, then restart Skyrim.");
+			} else if (!g_statusMsg.empty()) {
+				ImGui::TextColored(kYellow, "%s", g_statusMsg.c_str());
 			} else if (OptiScalerIni::SavedThisSession()) {
 				ImGui::TextColored(kYellow, "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.");
 			}
@@ -1013,15 +1066,17 @@ namespace OptiScalerMenu
 		const bool extLimits = ReadBool("Menu", "ExtendedLimits", false);
 
 		// =========================================================================
-		// MAIN 2-COLUMN OPTISCALER LAYOUT (SizingStretchSame, no inner border)
+		// MAIN OPTISCALER LAYOUT (2-column when wide enough, 1-column on small viewports)
 		// =========================================================================
-		if (ImGui::BeginTable("##optiMainCols", 2, ImGuiTableFlags_SizingStretchSame)) {
-			ImGui::TableNextRow();
-
-			// =====================================================================
-			// LEFT COLUMN
-			// =====================================================================
-			ImGui::TableSetColumnIndex(0);
+		ImVec2 mainAvail{};
+		ImGui::GetContentRegionAvail(&mainAvail);
+		const bool twoCols = (mainAvail.x >= 940.0f * g_fontFactor);
+		const bool tableOpen = twoCols && ImGui::BeginTable("##optiMainCols", 2, ImGuiTableFlags_SizingStretchSame);
+		if (!twoCols || tableOpen) {
+			if (tableOpen) {
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0);
+			}
 
 			// ---- Upscalers ----
 			ImGui::SeparatorText("Upscalers");
@@ -1250,14 +1305,15 @@ namespace OptiScalerMenu
 				};
 				OptiCombo("FrameGen", "FGInput", "FG Input", kFgInChoices, "nofg",
 					"Frame generation input source (fsrfg recommended for Skyrim).", 120.0f);
-				ImGui::SameLine(0.0f, 10.0f * g_uiScale);
+				const float fgOutW = ClampItemWidth(120.0f) + 6.0f * g_uiScale + CalcTextW("FG Output") + 4.0f * g_uiScale + CalcTextW("(?)");
+				SameLineIfFits(fgOutW, 10.0f * g_uiScale);
 				OptiCombo("FrameGen", "FGOutput", "FG Output", kFgOutChoices, "nofg",
 					"Frame generation output backend.", 120.0f);
 
 				OptiCheckbox("FrameGen", "DrawUIOverFG", "Draw UI over", false,
 					"Draws UI over frame generation output (requires HUD-less + UI texture).");
 				const bool drawUiOver = ReadBool("FrameGen", "DrawUIOverFG", false);
-				ImGui::SameLine(0.0f, 10.0f * g_uiScale);
+				SameLineIfFits(CalcCheckboxW("UI Premult. alpha", true), 10.0f * g_uiScale);
 				OptiCheckbox("FrameGen", "UIPremultipliedAlpha", "UI Premult. alpha", true,
 					"Sets premultiplied alpha mode for the UI texture.", false, !drawUiOver);
 			}
@@ -1266,18 +1322,28 @@ namespace OptiScalerMenu
 			if (fgIn == "fsrfg" || fgIn == "fsrfg30" || fgIn == "dlssg") {
 				if (ImGui::CollapsingHeader("Advanced FG Settings##optiAdvFg")) {
 					ImGui::Indent(16.0f * g_uiScale);
-					if (ImGui::BeginTable("##optiAdvFgTbl", 2, ImGuiTableFlags_SizingStretchSame)) {
-						ImGui::TableNextRow();
-						ImGui::TableSetColumnIndex(0);
+					if (twoCols) {
+						if (ImGui::BeginTable("##optiAdvFgTbl", 2, ImGuiTableFlags_SizingStretchSame)) {
+							ImGui::TableNextRow();
+							ImGui::TableSetColumnIndex(0);
+							OptiCheckbox("FrameGen", "DisableUI", "Disable UI texture", false);
+							OptiCheckbox("FrameGen", "DepthValidNow", "Depth as ValidNow", false);
+							OptiCheckbox("FrameGen", "HudlessValidNow", "HUDless as ValidNow", false);
+							OptiCheckbox("FrameGen", "SkipReset", "Skip Reset", false);
+							ImGui::TableSetColumnIndex(1);
+							OptiCheckbox("FrameGen", "DisableHudless", "Disable HUDless", false);
+							OptiCheckbox("FrameGen", "VelocityValidNow", "Velocity as ValidNow", false);
+							OptiCheckbox("FrameGen", "OnlyAcceptFirstHudless", "Accept First HUDless", false);
+							ImGui::EndTable();
+						}
+					} else {
 						OptiCheckbox("FrameGen", "DisableUI", "Disable UI texture", false);
 						OptiCheckbox("FrameGen", "DepthValidNow", "Depth as ValidNow", false);
 						OptiCheckbox("FrameGen", "HudlessValidNow", "HUDless as ValidNow", false);
 						OptiCheckbox("FrameGen", "SkipReset", "Skip Reset", false);
-						ImGui::TableSetColumnIndex(1);
 						OptiCheckbox("FrameGen", "DisableHudless", "Disable HUDless", false);
 						OptiCheckbox("FrameGen", "VelocityValidNow", "Velocity as ValidNow", false);
 						OptiCheckbox("FrameGen", "OnlyAcceptFirstHudless", "Accept First HUDless", false);
-						ImGui::EndTable();
 					}
 					OptiInputInt("FrameGen", "AllowedFrameAhead", "Frame Ahead", 1, 3, 1,
 						"Number of frames FG is allowed to be ahead of the game (1-3).", 85.0f);
@@ -1481,9 +1547,13 @@ namespace OptiScalerMenu
 			}
 
 			// =====================================================================
-			// RIGHT COLUMN
+			// RIGHT COLUMN (or stacked below in single-column mode)
 			// =====================================================================
-			ImGui::TableSetColumnIndex(1);
+			if (tableOpen) {
+				ImGui::TableSetColumnIndex(1);
+			} else {
+				ImGui::Spacing();
+			}
 
 			// ---- Sharpness ----
 			ImGui::SeparatorText("Sharpness");
@@ -1508,7 +1578,7 @@ namespace OptiScalerMenu
 					}
 				}
 				HelpMarker("Standard RCAS sharpening.");
-				ImGui::SameLine(0.0f, 8.0f * g_uiScale);
+				SameLineIfFits(CalcCheckboxW("Depth Aware (RCAS)", true), 8.0f * g_uiScale);
 				bool daRcasVal = daRcas;
 				if (ImGui::Checkbox("Depth Aware (RCAS)##optiCasDaRcas", &daRcasVal)) {
 					OptiScalerIni::SetValue("CAS", "UseDepthAwareSharpen", daRcasVal ? "true" : "false");
@@ -1516,7 +1586,7 @@ namespace OptiScalerMenu
 						OptiScalerIni::SetValue("CAS", "UseDASDepthAwareSharpen", "false");
 				}
 				HelpMarker("Depth-aware RCAS sharpening.");
-				ImGui::SameLine(0.0f, 8.0f * g_uiScale);
+				SameLineIfFits(CalcCheckboxW("Depth Aware (DAS)", true), 8.0f * g_uiScale);
 				bool daDasVal = daDas;
 				if (ImGui::Checkbox("Depth Aware (DAS)##optiCasDaDas", &daDasVal)) {
 					OptiScalerIni::SetValue("CAS", "UseDASDepthAwareSharpen", daDasVal ? "true" : "false");
@@ -1632,16 +1702,24 @@ namespace OptiScalerMenu
 					OptiSliderFloat("QualityOverrides", "QualityRatioUltraPerformance", "Ultra Performance", minR, maxR, 3.0f, "%.3f", 3);
 				}
 
-				// Status line: Rendering now + ENB/non-ENB note (Part 1D)
+				// Status line: Rendering now + ENB/non-ENB note + refused render-size reason (Part 1D)
 				if (a_st.dw > 0 && a_st.rw > 0) {
 					const int pct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_st.rw) / static_cast<double>(a_st.dw)));
 					ImGui::TextColored(kGreen, "Rendering now: %ux%u (%d%%)", a_st.rw, a_st.rh, pct);
-					ImGui::SameLine(0.0f, 12.0f * g_uiScale);
+					const char* noteStr = a_st.enb
+						? "With ENB: save and restart to apply"
+						: "Restart to apply from here. OptiScaler's own menu applies it live.";
+					SameLineIfFits(CalcTextW(noteStr) + 4.0f * g_uiScale, 12.0f * g_uiScale);
 				}
 				if (a_st.enb)
 					ImGui::TextColored(kYellow, "With ENB: save and restart to apply");
 				else
 					ImGui::TextDisabled("Restart to apply from here. OptiScaler's own menu applies it live.");
+				if (!a_st.scaleRefusalReason.empty()) {
+					ImGui::PushStyleColor(ImGuiCol_Text, kYellow);
+					ImGui::TextWrapped("Render smaller inactive: %s", a_st.scaleRefusalReason.c_str());
+					ImGui::PopStyleColor();
+				}
 			}
 
 			// ---- Output Scaling ----
@@ -1906,7 +1984,8 @@ namespace OptiScalerMenu
 				ImGui::Unindent(16.0f * g_uiScale);
 			}
 
-			ImGui::EndTable();
+			if (tableOpen)
+				ImGui::EndTable();
 		}
 
 		// =========================================================================
@@ -1943,14 +2022,19 @@ namespace OptiScalerMenu
 					ImGui::SetNextItemOpen(true, ImGuiCond_Always);
 				if (ImGui::CollapsingHeader(std::format("[{}] ({})##optiFullSec", sec.name, matched.size()).c_str())) {
 					ImGui::Indent(16.0f * g_uiScale);
-					if (ImGui::BeginTable(std::format("##optiFullTbl_{}", sec.name).c_str(), 2, ImGuiTableFlags_SizingStretchSame)) {
-						for (std::size_t i = 0; i < matched.size(); ++i) {
-							if ((i % 2) == 0)
-								ImGui::TableNextRow();
-							ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
-							RenderFullEditorEntry(matched[i]);
+					if (twoCols) {
+						if (ImGui::BeginTable(std::format("##optiFullTbl_{}", sec.name).c_str(), 2, ImGuiTableFlags_SizingStretchSame)) {
+							for (std::size_t i = 0; i < matched.size(); ++i) {
+								if ((i % 2) == 0)
+									ImGui::TableNextRow();
+								ImGui::TableSetColumnIndex(static_cast<int>(i % 2));
+								RenderFullEditorEntry(matched[i]);
+							}
+							ImGui::EndTable();
 						}
-						ImGui::EndTable();
+					} else {
+						for (std::size_t i = 0; i < matched.size(); ++i)
+							RenderFullEditorEntry(matched[i]);
 					}
 					ImGui::Unindent(16.0f * g_uiScale);
 				}
@@ -1958,30 +2042,34 @@ namespace OptiScalerMenu
 		}
 
 		// =========================================================================
-		// BOTTOM LINE (matching _default.png and _expanded.png)
+		// BOTTOM LINE (matching _default.png and _expanded.png, wraps cleanly on small viewports)
 		// =========================================================================
 		ImGui::Separator();
 		{
+			bool hasPrev = false;
 			if (a_st.dw > 0 && a_st.rw > 0) {
 				const float ratio = static_cast<float>(a_st.dw) / static_cast<float>(a_st.rw);
 				ImGui::AlignTextToFramePadding();
 				ImGui::Text("%ux%u -> %ux%u (%.1f)", a_st.rw, a_st.rh, a_st.dw, a_st.dh, ratio);
-				ImGui::SameLine(0.0f, 12.0f * g_uiScale);
+				hasPrev = true;
 			}
 
 			static const std::vector<Choice> kScales = {
 				{ "auto", "Auto" }, { "0.75", "0.75" }, { "0.9", "0.9" }, { "1.0", "1.0" },
 				{ "1.1", "1.1" }, { "1.25", "1.25" }, { "1.5", "1.5" }, { "1.75", "1.75" }, { "2.0", "2.0" }
 			};
+			if (hasPrev)
+				SameLineIfFits(ClampItemWidth(90.0f) + 6.0f * g_uiScale + CalcTextW("Menu Scale"), 12.0f * g_uiScale);
 			OptiCombo("Menu", "Scale", "Menu Scale", kScales, "auto", nullptr, 90.0f);
 
-			ImGui::SameLine(0.0f, 10.0f * g_uiScale);
 			const bool dirty = OptiScalerIni::IsDirty();
+			const char* saveLabel = dirty ? "Save Settings *" : "Save Settings";
+			SameLineIfFits(CalcButtonW(saveLabel), 10.0f * g_uiScale);
 			if (ImGui::Button(dirty ? "Save Settings *##optiSaveBot" : "Save Settings##optiSaveBot")) {
 				const auto r = OptiScalerIni::Save(false);
 				if (r == OptiScalerIni::SaveResult::kOk) {
 					g_externalConflict = false;
-					g_statusMsg = "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.";
+					g_statusMsg.clear();
 					g_statusIsErr = false;
 				} else if (r == OptiScalerIni::SaveResult::kChangedOnDisk) {
 					g_externalConflict = true;
@@ -1994,19 +2082,21 @@ namespace OptiScalerMenu
 			}
 
 			if (a_standaloneWindow && a_requestClose) {
-				ImGui::SameLine(0.0f, 8.0f * g_uiScale);
+				SameLineIfFits(CalcButtonW("Close"), 8.0f * g_uiScale);
 				if (ImGui::Button("Close##optiCloseBot"))
 					*a_requestClose = true;
 			}
 
-			// Right-aligned Open Wiki (?)
-			const float wikiW = 105.0f * g_uiScale;
-			ImVec2 avail{};
-			ImGui::GetContentRegionAvail(&avail);
-			if (avail.x > wikiW)
-				ImGui::SameLine(ImGui::GetWindowWidth() - wikiW - 14.0f * g_uiScale);
-			else
-				ImGui::SameLine();
+			// Right-aligned Open Wiki (?) (wraps cleanly onto next row if narrow)
+			const float wikiW = CalcButtonW("Open Wiki") + 4.0f * g_uiScale + CalcTextW("(?)");
+			ImGui::SameLine(0.0f, 10.0f * g_uiScale);
+			ImVec2 rem{};
+			ImGui::GetContentRegionAvail(&rem);
+			if (rem.x >= wikiW) {
+				ImGui::SameLine(ImGui::GetCursorPosX() + (rem.x - wikiW));
+			} else {
+				ImGui::NewLine();
+			}
 			if (ImGui::Button("Open Wiki##optiWiki")) {
 				ShellExecuteA(nullptr, "open", "https://github.com/cdozdil/OptiScaler/wiki", nullptr, nullptr, SW_SHOWNORMAL);
 			}

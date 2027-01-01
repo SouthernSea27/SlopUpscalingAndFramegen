@@ -252,9 +252,14 @@ namespace Hotkeys
 
 	// Capture mode for the menu's "rebind" button: the next 1-2 keys pressed become the binding.
 	void BeginCapture(Config::Hotkey* a_target);
+	void PollCapture();
 	bool IsCapturing();
 	std::string LastCaptureError();
 	void ClearCaptureError();
+
+	// Notify the hotkey sink whenever Slop's window or SKSE Menu Framework opens or closes
+	// so held keys are cleared and physically-held keys are latched until released.
+	void NotifyMenuTransition();
 }
 
 namespace Menu

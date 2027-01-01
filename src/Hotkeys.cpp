@@ -10,6 +10,72 @@ namespace Hotkeys
 	{
 		constexpr std::uint32_t kMouseBase = 0x100;
 		constexpr std::uint32_t kEscape = 0x01;
+		constexpr std::uint64_t kClashErrorTimeoutMs = 4500;
+
+		// Virtual keys polled for transition latching (re-trigger guard) and menu-open rebind capture.
+		// Uses left/right-specific modifiers instead of generic VK_SHIFT/CONTROL/MENU to avoid double hits.
+		struct VkMouseMap
+		{
+			int vk;
+			std::uint32_t code;
+		};
+		constexpr VkMouseMap kMouseButtons[] = {
+			{ VK_LBUTTON, kMouseBase + 0 },
+			{ VK_RBUTTON, kMouseBase + 1 },
+			{ VK_MBUTTON, kMouseBase + 2 },
+			{ VK_XBUTTON1, kMouseBase + 3 },
+			{ VK_XBUTTON2, kMouseBase + 4 },
+		};
+
+		constexpr int kPollKeyboardVks[] = {
+			VK_BACK, VK_TAB, VK_RETURN, VK_PAUSE, VK_CAPITAL, VK_SPACE,
+			VK_PRIOR, VK_NEXT, VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN,
+			VK_SNAPSHOT, VK_INSERT, VK_DELETE,
+			'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+			'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+			'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+			VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+			VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9,
+			VK_MULTIPLY, VK_ADD, VK_SUBTRACT, VK_DECIMAL, VK_DIVIDE,
+			VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
+			VK_NUMLOCK, VK_SCROLL,
+			VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
+			VK_OEM_1, VK_OEM_PLUS, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+			VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_8, VK_OEM_102
+		};
+
+		bool IsCodePhysicallyDown(std::uint32_t a_code)
+		{
+			if (a_code == 0)
+				return false;
+			if (a_code >= kMouseBase) {
+				for (const auto& m : kMouseButtons) {
+					if (m.code == a_code)
+						return (GetAsyncKeyState(m.vk) & 0x8000) != 0;
+				}
+				return false;
+			}
+			const int vk = Config::DirectInputToVk(a_code);
+			return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;
+		}
+
+		std::unordered_set<std::uint32_t> SnapshotPhysicallyDownCodes(bool a_includeMouse)
+		{
+			std::unordered_set<std::uint32_t> down;
+			for (int vk : kPollKeyboardVks) {
+				if (GetAsyncKeyState(vk) & 0x8000) {
+					if (const auto dik = Config::VkToDirectInput(vk); dik != 0)
+						down.insert(dik);
+				}
+			}
+			if (a_includeMouse) {
+				for (const auto& m : kMouseButtons) {
+					if (GetAsyncKeyState(m.vk) & 0x8000)
+						down.insert(m.code);
+				}
+			}
+			return down;
+		}
 
 		void NotifyText(std::string a_text)
 		{
@@ -56,6 +122,85 @@ namespace Hotkeys
 				_target = a_target;
 				_captured.clear();
 				_lastError.clear();
+				_lastErrorMs = 0;
+				_captureIgnoreUntilUp = SnapshotPhysicallyDownCodes(true);
+				if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+					_captureIgnoreUntilUp.insert(kEscape);
+			}
+
+			void PollCapture()
+			{
+				bool finished = false;
+				{
+					std::lock_guard lock(_mutex);
+					if (!_target)
+						return;
+
+					// Release any keys that were already held when capture started (e.g. the click on Rebind).
+					for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
+						const bool stillDown = (*it == kEscape)
+							? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+							: IsCodePhysicallyDown(*it);
+						if (!stillDown)
+							it = _captureIgnoreUntilUp.erase(it);
+						else
+							++it;
+					}
+
+					// Escape cancels capture cleanly without binding Escape.
+					if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !_captureIgnoreUntilUp.contains(kEscape)) {
+						_target = nullptr;
+						_captured.clear();
+						_captureIgnoreUntilUp.clear();
+						return;
+					}
+
+					const auto downNow = SnapshotPhysicallyDownCodes(true);
+					for (const auto code : downNow) {
+						if (_captureIgnoreUntilUp.contains(code))
+							continue;
+						if (_captured.empty()) {
+							_captured.push_back(code);
+						} else if (_captured.size() == 1 && _captured[0] != code && downNow.contains(_captured[0])) {
+							_captured.push_back(code);
+						}
+					}
+
+					if (_captured.empty())
+						return;
+
+					// Wait until all captured keys have been released before committing.
+					for (const auto c : _captured) {
+						if (downNow.contains(c))
+							return;
+					}
+
+					const std::uint32_t k1 = _captured[0];
+					const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
+					auto& s = Config::Get();
+					if (_target == &s.openOptiScalerWindow) {
+						const int optiVk = CurrentOptiMenuVk();
+						const Config::Hotkey candidate{ k1, k2 };
+						if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
+							_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
+								Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+							_lastErrorMs = GetTickCount64();
+							_target = nullptr;
+							_captured.clear();
+							_captureIgnoreUntilUp.clear();
+							return;
+						}
+					}
+					Config::WriteHotkey(*_target, k1, k2);
+					_target = nullptr;
+					_captured.clear();
+					_captureIgnoreUntilUp.clear();
+					finished = true;
+				}
+				if (finished) {
+					Config::MarkDirty();
+					NotifyTransition();
+				}
 			}
 
 			bool IsCapturing()
@@ -67,6 +212,10 @@ namespace Hotkeys
 			std::string LastCaptureError()
 			{
 				std::lock_guard lock(_mutex);
+				if (!_lastError.empty() && _lastErrorMs != 0 && (GetTickCount64() - _lastErrorMs) >= kClashErrorTimeoutMs) {
+					_lastError.clear();
+					_lastErrorMs = 0;
+				}
 				return _lastError;
 			}
 
@@ -74,10 +223,17 @@ namespace Hotkeys
 			{
 				std::lock_guard lock(_mutex);
 				_lastError.clear();
+				_lastErrorMs = 0;
+			}
+
+			void NotifyTransition()
+			{
+				_transitionEpoch.fetch_add(1, std::memory_order_release);
 			}
 
 			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
 			{
+				SyncMenuTransitions();
 				if (!a_event) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -106,10 +262,14 @@ namespace Hotkeys
 					}
 
 					if (btn->IsPressed()) {
+						if (_suppressedUntilUp.contains(code)) {
+							continue;  // held across a menu open/close transition; require physical release first
+						}
 						if (_pressed.insert(code).second) {  // false -> auto-repeat of a held key
 							OnDown(code);
 						}
 					} else {
+						_suppressedUntilUp.erase(code);
 						_pressed.erase(code);
 						OnUp();
 					}
@@ -118,6 +278,29 @@ namespace Hotkeys
 			}
 
 		private:
+			void SyncMenuTransitions()
+			{
+				const bool optiOpen = Menu::IsOptiScalerWindowOpen();
+				const bool smfOpen = Menu::IsSmfMainMenuOpen();
+				const std::uint64_t epoch = _transitionEpoch.load(std::memory_order_acquire);
+
+				if (epoch != _seenTransitionEpoch || optiOpen != _wasOptiWinOpen || smfOpen != _wasSmfOpen) {
+					_seenTransitionEpoch = epoch;
+					_wasOptiWinOpen = optiOpen;
+					_wasSmfOpen = smfOpen;
+					_pressed.clear();
+					_suppressedUntilUp = SnapshotPhysicallyDownCodes(true);
+					return;
+				}
+
+				// Prune any latched keys that have since been physically released (in case key-up was eaten).
+				for (auto it = _suppressedUntilUp.begin(); it != _suppressedUntilUp.end();) {
+					if (!IsCodePhysicallyDown(*it))
+						it = _suppressedUntilUp.erase(it);
+					else
+						++it;
+				}
+			}
 			static bool IsHeld(const std::unordered_set<std::uint32_t>& a_set, std::uint32_t a_code)
 			{
 				return a_set.contains(a_code);
@@ -223,6 +406,7 @@ namespace Hotkeys
 						if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
 							_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
 								Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+							_lastErrorMs = GetTickCount64();
 							_target = nullptr;
 							_captured.clear();
 							return;
@@ -238,11 +422,19 @@ namespace Hotkeys
 				}
 			}
 
-			std::unordered_set<std::uint32_t> _pressed;  // main thread only
-			std::mutex                        _mutex;    // guards _target / _captured (menu thread calls BeginCapture)
+			std::unordered_set<std::uint32_t> _pressed;               // main thread only
+			std::unordered_set<std::uint32_t> _suppressedUntilUp;     // main thread only: keys physically held across menu transitions
+			bool                              _wasOptiWinOpen{ false };
+			bool                              _wasSmfOpen{ false };
+			std::uint64_t                     _seenTransitionEpoch{ 0 };
+			std::atomic<std::uint64_t>        _transitionEpoch{ 0 };
+
+			std::mutex                        _mutex;                 // guards capture state (shared with menu thread)
 			Config::Hotkey*                   _target{ nullptr };
 			std::vector<std::uint32_t>        _captured;
+			std::unordered_set<std::uint32_t> _captureIgnoreUntilUp;  // keys/buttons held when BeginCapture started
 			std::string                       _lastError;
+			std::uint64_t                     _lastErrorMs{ 0 };
 		};
 	}
 
@@ -262,6 +454,11 @@ namespace Hotkeys
 		Sink::GetSingleton()->BeginCapture(a_target);
 	}
 
+	void PollCapture()
+	{
+		Sink::GetSingleton()->PollCapture();
+	}
+
 	bool IsCapturing()
 	{
 		return Sink::GetSingleton()->IsCapturing();
@@ -275,5 +472,10 @@ namespace Hotkeys
 	void ClearCaptureError()
 	{
 		Sink::GetSingleton()->ClearCaptureError();
+	}
+
+	void NotifyMenuTransition()
+	{
+		Sink::GetSingleton()->NotifyTransition();
 	}
 }

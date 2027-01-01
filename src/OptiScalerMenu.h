@@ -16,6 +16,7 @@ namespace OptiScalerMenu
 		std::string upscalerProvider;
 		std::string optiScalerStatus;
 		std::string optiScalerRoles;
+		std::string scaleRefusalReason;
 		std::vector<std::string> versions;
 		Config::OptiScalerState optiScalerState = Config::OptiScalerState::kNone;
 		bool optiScalerLoaded = false;
