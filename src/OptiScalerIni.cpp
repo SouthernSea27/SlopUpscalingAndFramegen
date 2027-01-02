@@ -241,8 +241,8 @@ namespace OptiScalerIni
 				}
 				continue;
 			}
-			if (trimmed.front() == '[' && trimmed.back() == ']') {
-				curSection = Trim(trimmed.substr(1, trimmed.size() - 2));
+			if (const auto sec = ParseSectionHeader(trimmed)) {
+				curSection = *sec;
 				curSectionLower = Lower(curSection);
 				pendingComment.clear();
 				continue;
@@ -346,12 +346,12 @@ namespace OptiScalerIni
 		bool foundSec = false;
 		for (std::size_t i = 0; i < g_lines.size(); ++i) {
 			const std::string t = Trim(g_lines[i].text);
-			if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+			if (const auto sec = ParseSectionHeader(t)) {
 				if (foundSec) {
 					insertPos = i;
 					break;
 				}
-				if (Lower(Trim(t.substr(1, t.size() - 2))) == secL)
+				if (Lower(*sec) == secL)
 					foundSec = true;
 			}
 		}
@@ -514,14 +514,7 @@ namespace OptiScalerIni
 
 	int ParseVkValue(const std::string& a_iniValue, int a_defaultVk)
 	{
-		const std::string v = Lower(Trim(a_iniValue));
-		if (v.empty() || v == "auto")
-			return a_defaultVk;
-		char* end = nullptr;
-		const long code = std::strtol(v.c_str(), &end, 0);
-		if (end == v.c_str())
-			return a_defaultVk;
-		return static_cast<int>(code);
+		return ParseStrictIntOr(a_iniValue, a_defaultVk);
 	}
 
 	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
@@ -640,7 +633,7 @@ namespace OptiScalerIni
 			return "auto";
 		char* end = nullptr;
 		const long code = std::strtol(v.c_str(), &end, 0);
-		if (end == v.c_str())
+		if (end == v.c_str() || *end != '\0')
 			return a_iniValue;
 		if (code < 0)
 			return "Disabled";

@@ -292,6 +292,87 @@ namespace
 		}
 	}
 
+	void TestSectionHeaderTrailingText(const TempDir& a_tmp)
+	{
+		EXPECT(OptiScalerIni::ParseSectionHeader("[FSR]") == "FSR");
+		EXPECT(OptiScalerIni::ParseSectionHeader("[FrameGen] ; note") == "FrameGen");
+		EXPECT(OptiScalerIni::ParseSectionHeader("[FSR] ; note") == "FSR");
+		EXPECT(OptiScalerIni::ParseSectionHeader("[ FSR ] trailing [other]") == "FSR");
+		EXPECT(!OptiScalerIni::ParseSectionHeader("[unclosed").has_value());
+		EXPECT(!OptiScalerIni::ParseSectionHeader("Key=Val").has_value());
+
+		// Example 1: [FrameGen] ; note with FGInput=fsrfg must be recognised as [FrameGen].
+		{
+			const auto p = a_tmp.path / "case_sec_framegen_comment.ini";
+			WriteAll(p, "[FrameGen] ; note\r\nFGInput=fsrfg\r\nFGOutput=fsrfg\r\n");
+			bool found = false;
+			std::string val;
+			EXPECT(OptiScalerIni::ReadWholeIniKey(p, "FrameGen", "FGInput", found, val));
+			EXPECT(found && val == "fsrfg");
+
+			// Rewriting a key under [FrameGen] ; note updates in place instead of appending a duplicate section.
+			const std::string updated = OptiScalerIni::RewriteSingleKeyInText(
+				ReadAll(p), "FrameGen", "FGOutput", "xefg", false);
+			EXPECT(updated == "[FrameGen] ; note\r\nFGInput=fsrfg\r\nFGOutput=xefg\r\n");
+		}
+
+		// Example 2: [FSR] ; note with FsrAgilitySDKUpgrade=true must be recognised as explicit true
+		// (file untouched, no duplicate [FSR] section added, warning shown).
+		{
+			const auto p = a_tmp.path / "case_sec_fsr_comment_true.ini";
+			const std::string orig = "[FSR] ; note\r\nFsrAgilitySDKUpgrade=true\r\n";
+			WriteAll(p, orig);
+			const auto r = RunStartupAgilityFlow(p);
+			EXPECT(r.action == OptiScalerIni::AgilityPatchAction::kNoChange);
+			EXPECT(!r.wroteFile && !r.writeFailed);
+			EXPECT(r.agilityWarningShown);
+			EXPECT(r.agilityNotExplicitFalse);
+			EXPECT(ReadAll(p) == orig);
+		}
+
+		// [FSR] ; note with FsrAgilitySDKUpgrade=auto patches in place without adding a second [FSR].
+		{
+			const auto p = a_tmp.path / "case_sec_fsr_comment_auto.ini";
+			WriteAll(p, "[FSR] ; note\r\nFsrAgilitySDKUpgrade=auto\r\n");
+			const auto r = RunStartupAgilityFlow(p);
+			EXPECT(r.action == OptiScalerIni::AgilityPatchAction::kPatchToFalse);
+			EXPECT(r.wroteFile && !r.writeFailed && r.verifiedOk);
+			EXPECT(!r.agilityWarningShown);
+			EXPECT(!r.agilityNotExplicitFalse);
+			EXPECT(ReadAll(p) == "[FSR] ; note\r\nFsrAgilitySDKUpgrade=false\r\n");
+		}
+
+		// Render-size section with trailing comment is also recognised.
+		{
+			const auto p = a_tmp.path / "case_sec_upscaleratio_comment.ini";
+			WriteAll(p, "[UpscaleRatio] ; override\r\nUpscaleRatioOverrideEnabled=true\r\nUpscaleRatioOverrideValue=2.0\r\n");
+			bool found = false;
+			std::string val;
+			EXPECT(OptiScalerIni::ReadWholeIniKey(p, "UpscaleRatio", "UpscaleRatioOverrideEnabled", found, val));
+			EXPECT(found && OptiScalerIni::ParseBoolOr(val, false) == true);
+			EXPECT(OptiScalerIni::ReadWholeIniKey(p, "UpscaleRatio", "UpscaleRatioOverrideValue", found, val));
+			EXPECT(found && val == "2.0");
+		}
+	}
+
+	void TestStrictShortcutKeyParsing()
+	{
+		constexpr int kInsert = 0x2D;
+		EXPECT(OptiScalerIni::ParseStrictIntOr("0x24", kInsert) == 0x24);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("  0x24 \t ", kInsert) == 0x24);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("0x2D", kInsert) == 0x2D);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("45", kInsert) == 45);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("-1", kInsert) == -1);
+		// Trailing inline comment or junk -> rejected, falls back to Insert.
+		EXPECT(OptiScalerIni::ParseStrictIntOr("0x24 ; home", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("0x24;home", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("0x24 home", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("auto", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("banana", kInsert) == kInsert);
+		EXPECT(OptiScalerIni::ParseStrictIntOr("999999999999999999999", kInsert) == kInsert);
+	}
+
 	void TestSwapChainFailedMessages()
 	{
 		// Data\OptiScaler + INI exists + auto + patch failed -> Agility + read-only hint
@@ -333,6 +414,8 @@ int main()
 	TempDir tmp;
 	TestStrictBoolParsing();
 	TestAgilityStartupCases(tmp);
+	TestSectionHeaderTrailingText(tmp);
+	TestStrictShortcutKeyParsing();
 	TestSwapChainFailedMessages();
 
 	if (g_failures != 0) {

@@ -6,9 +6,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -56,6 +59,39 @@ namespace OptiScalerIni
 	inline bool ParseBoolOr(std::string_view a_val, bool a_default)
 	{
 		return ParseBool(a_val).value_or(a_default);
+	}
+
+	// Parses an INI section header line such as "[FSR]" or "[FrameGen] ; note"
+	// the way SimpleIni / OptiScaler does: leading '[' and first closing ']',
+	// ignoring any trailing text after ']'. Returns the trimmed section name
+	// (preserving case) or std::nullopt if the line is not a section header.
+	inline std::optional<std::string> ParseSectionHeader(std::string_view a_trimmedLine)
+	{
+		if (a_trimmedLine.size() < 2 || a_trimmedLine.front() != '[')
+			return std::nullopt;
+		const std::size_t close = a_trimmedLine.find(']', 1);
+		if (close == std::string_view::npos)
+			return std::nullopt;
+		return detail::TrimWs(a_trimmedLine.substr(1, close - 1));
+	}
+
+	// Parses an OptiScaler INI integer key value (e.g. [Menu] ShortcutKey) strictly:
+	// accepts decimal or 0x-hex (including negative values such as -1) only if the entire
+	// trimmed value is a valid number with no trailing text or comments (and no overflow).
+	// Returns a_default otherwise (including empty or "auto").
+	inline int ParseStrictIntOr(std::string_view a_val, int a_default)
+	{
+		const std::string v = detail::LowerAscii(detail::TrimWs(a_val));
+		if (v.empty() || v == "auto")
+			return a_default;
+		errno = 0;
+		char* end = nullptr;
+		const long code = std::strtol(v.c_str(), &end, 0);
+		if (end == v.c_str() || *end != '\0' || errno == ERANGE ||
+		    code < (std::numeric_limits<int>::min)() || code > (std::numeric_limits<int>::max)()) {
+			return a_default;
+		}
+		return static_cast<int>(code);
 	}
 
 	enum class AgilityPatchAction : std::uint8_t
@@ -110,8 +146,8 @@ namespace OptiScalerIni
 			const std::string trimmed = detail::TrimWs(line);
 			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
 				continue;
-			if (trimmed.front() == '[' && trimmed.back() == ']') {
-				section = detail::LowerAscii(detail::TrimWs(trimmed.substr(1, trimmed.size() - 2)));
+			if (const auto sec = ParseSectionHeader(trimmed)) {
+				section = detail::LowerAscii(*sec);
 				continue;
 			}
 			const auto eq = line.find('=');
@@ -181,10 +217,10 @@ namespace OptiScalerIni
 			const std::string trimmed = detail::TrimWs(rl.text);
 			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
 				continue;
-			if (trimmed.front() == '[' && trimmed.back() == ']') {
+			if (const auto sec = ParseSectionHeader(trimmed)) {
 				if (foundSec && secEndIdx == lines.size())
 					secEndIdx = i;
-				curSecL = detail::LowerAscii(detail::TrimWs(trimmed.substr(1, trimmed.size() - 2)));
+				curSecL = detail::LowerAscii(*sec);
 				if (curSecL == secL)
 					foundSec = true;
 				continue;

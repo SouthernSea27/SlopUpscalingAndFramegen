@@ -438,8 +438,8 @@ namespace OptiScalerBridge
 				const std::string trimmed = TrimA(line);
 				if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
 					continue;
-				if (trimmed.front() == '[' && trimmed.back() == ']') {
-					section = LowerA(TrimA(trimmed.substr(1, trimmed.size() - 2)));
+				if (const auto sec = OptiScalerIni::ParseSectionHeader(trimmed)) {
+					section = LowerA(*sec);
 					continue;
 				}
 				const auto eq = line.find('=');
@@ -476,16 +476,7 @@ namespace OptiScalerBridge
 			g_iniAgilityUpgrade.store(agilityOpt == true, std::memory_order_release);
 			g_iniAgilityNotExplicitFalse.store(agilityOpt != false, std::memory_order_release);
 			g_iniExplicitForceVsync.store(forceVsyncOpt.has_value(), std::memory_order_release);
-			if (shortcutKey.empty() || shortcutKey == "auto") {
-				g_startupShortcutKeyVk.store(VK_INSERT, std::memory_order_release);
-			} else {
-				char* end = nullptr;
-				const long vk = std::strtol(shortcutKey.c_str(), &end, 0);
-				if (end != shortcutKey.c_str())
-					g_startupShortcutKeyVk.store(static_cast<int>(vk), std::memory_order_release);
-				else
-					g_startupShortcutKeyVk.store(VK_INSERT, std::memory_order_release);
-			}
+			g_startupShortcutKeyVk.store(OptiScalerIni::ParseStrictIntOr(shortcutKey, VK_INSERT), std::memory_order_release);
 			if (agilityOpt != false) {
 				logger::warn("[OptiScaler] OptiScaler.ini has FsrAgilitySDKUpgrade={}; if D3D12 init fails with 0x887E0003, set FsrAgilitySDKUpgrade=false",
 					agilityUpgrade.empty() ? "<empty>" : agilityUpgrade);
@@ -814,8 +805,8 @@ namespace OptiScalerBridge
 			const std::string trimmed = TrimA(line);
 			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
 				continue;
-			if (trimmed.front() == '[' && trimmed.back() == ']') {
-				section = LowerA(TrimA(trimmed.substr(1, trimmed.size() - 2)));
+			if (const auto sec = OptiScalerIni::ParseSectionHeader(trimmed)) {
+				section = LowerA(*sec);
 				continue;
 			}
 			const auto eq = line.find('=');

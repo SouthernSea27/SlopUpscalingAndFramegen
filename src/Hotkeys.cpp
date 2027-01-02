@@ -102,14 +102,7 @@ namespace Hotkeys
 		{
 			if (OptiScalerIni::IsLoaded()) {
 				if (const auto* e = OptiScalerIni::Find("Menu", "ShortcutKey")) {
-					std::string v = e->value;
-					std::ranges::transform(v, v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-					if (v.empty() || v == "auto")
-						return VK_INSERT;
-					char* end = nullptr;
-					const long code = std::strtol(v.c_str(), &end, 0);
-					if (end != v.c_str())
-						return static_cast<int>(code);
+					return OptiScalerIni::ParseStrictIntOr(e->value, VK_INSERT);
 				}
 			}
 			return OptiScalerBridge::StartupShortcutKeyVk();
