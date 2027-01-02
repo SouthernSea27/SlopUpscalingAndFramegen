@@ -4,6 +4,8 @@
 // and original casing. Uses MO2-safe in-place writes with a one-time .bak backup and
 // external-modification detection.
 
+#include "OptiScalerBool.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -90,8 +92,9 @@ namespace OptiScalerIni
 	// edits in the OptiScaler tab are neither saved nor lost), then syncs the in-memory entry for that key.
 	// Pass a_markSaved = false for automatic startup patches before OptiScaler loads so the OptiScaler tab
 	// does not report "Saved. Restart Skyrim to apply.".
+	// Pass a_dropTrailingComment = true only when the caller needs a clean value with no trailing comment.
 	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
-		std::string* a_outError = nullptr, bool a_markSaved = true);
+		std::string* a_outError = nullptr, bool a_markSaved = true, bool a_dropTrailingComment = false);
 
 	// Curated enum choices for known OptiScaler 0.9.5 keys (empty if not kEnum).
 	std::vector<EnumChoice> EnumChoicesFor(const Entry& a_entry);

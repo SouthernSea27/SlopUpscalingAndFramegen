@@ -126,20 +126,12 @@ namespace OptiScalerMenu
 
 		bool IsAutoVal(std::string_view a_sec, std::string_view a_key)
 		{
-			const auto v = LowerStr(RawVal(a_sec, a_key));
-			return v.empty() || v == "auto";
+			return !OptiScalerIni::ParseBool(RawVal(a_sec, a_key)).has_value();
 		}
 
 		bool ReadBool(std::string_view a_sec, std::string_view a_key, bool a_default)
 		{
-			const auto v = LowerStr(RawVal(a_sec, a_key));
-			if (v.empty() || v == "auto")
-				return a_default;
-			if (v == "true" || v == "1")
-				return true;
-			if (v == "false" || v == "0")
-				return false;
-			return a_default;
+			return OptiScalerIni::ParseBoolOr(RawVal(a_sec, a_key), a_default);
 		}
 
 		float ReadFloat(std::string_view a_sec, std::string_view a_key, float a_default)
@@ -771,8 +763,7 @@ namespace OptiScalerMenu
 		{
 			if (OptiScalerIni::IsLoaded()) {
 				if (const auto* e = OptiScalerIni::Find("FSR", "FsrAgilitySDKUpgrade")) {
-					const auto v = LowerStr(e->originalValue);
-					return v == "true" || v == "1";
+					return OptiScalerIni::ParseBool(e->originalValue) == true;
 				}
 				return false;
 			}
@@ -2394,9 +2385,9 @@ namespace OptiScalerMenu
 			if (ImGui::CollapsingHeader("V-Sync Settings##optiVsync")) {
 				ImGui::Indent(16.0f * g_uiScale);
 				OptiCheckbox("V-Sync", "OverrideVsync", "Override Vsync", false);
-				const std::string fvRaw = LowerStr(RawVal("V-Sync", "ForceVsync"));
-				bool vsOn = (fvRaw == "true" || fvRaw == "1");
-				bool vsOff = (fvRaw == "false" || fvRaw == "0");
+				const auto fvOpt = OptiScalerIni::ParseBool(RawVal("V-Sync", "ForceVsync"));
+				bool vsOn = (fvOpt == true);
+				bool vsOff = (fvOpt == false);
 				if (ImGui::Checkbox("V-Sync On##optiVsOn", &vsOn))
 					OptiScalerIni::SetValue("V-Sync", "ForceVsync", vsOn ? "true" : "auto");
 				ImGui::SameLine(0.0f, 10.0f * g_uiScale);

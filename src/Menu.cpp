@@ -221,8 +221,7 @@ namespace Menu
 		{
 			if (OptiScalerIni::IsLoaded()) {
 				if (const auto* e = OptiScalerIni::Find("FSR", "FsrAgilitySDKUpgrade")) {
-					const auto v = LowerStr(e->originalValue);
-					return v == "true" || v == "1";
+					return OptiScalerIni::ParseBool(e->originalValue) == true;
 				}
 				return false;
 			}
@@ -854,14 +853,13 @@ namespace Menu
 						const auto* fgOutEntry = OptiScalerIni::Find("FrameGen", "FGOutput");
 						const auto* fgEnEntry = OptiScalerIni::Find("FrameGen", "Enabled");
 						const std::string fgOut = fgOutEntry ? LowerStr(fgOutEntry->value) : std::string("auto");
-						const std::string fgEn = fgEnEntry ? LowerStr(fgEnEntry->value) : std::string("auto");
-						const bool optiFsrFg = (fgOut == "fsrfg") && (fgEn != "false" && fgEn != "0");
+						const auto fgEnOpt = fgEnEntry ? OptiScalerIni::ParseBool(fgEnEntry->value) : std::nullopt;
+						const bool optiFsrFg = (fgOut == "fsrfg") && (fgEnOpt != false);
 
 						if (optiFsrFg) {
 							static std::string optiAsyncWriteError;
 							const auto* asyncEntry = OptiScalerIni::Find("FSRFG", "AllowAsync");
-							const std::string asyncVal = asyncEntry ? LowerStr(asyncEntry->value) : std::string("auto");
-							bool v = (asyncVal == "true" || asyncVal == "1");
+							bool v = asyncEntry && (OptiScalerIni::ParseBool(asyncEntry->value) == true);
 							if (ImGui::Checkbox("Async compute (OptiScaler)##fgAsync", &v)) {
 								std::string err;
 								if (!OptiScalerIni::WriteSingleKeyOnDisk("FSRFG", "AllowAsync", v ? "true" : "false", &err)) {
