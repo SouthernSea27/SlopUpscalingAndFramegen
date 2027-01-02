@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -40,6 +42,28 @@ namespace OptiScalerIni
 				return static_cast<char>(std::tolower(c));
 			});
 			return out;
+		}
+
+		// Splits a value on the first ';'. Returns { cleanValue, comment }, where
+		// cleanValue is trimmed of outer whitespace and comment starts at ';' (trimmed
+		// of outer whitespace, empty if no ';' is present).
+		inline std::pair<std::string, std::string> SplitInlineComment(std::string_view a_val)
+		{
+			const std::string trimmed = TrimWs(a_val);
+			const std::size_t semi = trimmed.find(';');
+			if (semi == std::string::npos)
+				return { trimmed, {} };
+			return { TrimWs(std::string_view(trimmed).substr(0, semi)), trimmed.substr(semi) };
+		}
+
+		template <class TLines>
+		inline std::string DetectFileEol(const TLines& a_lines)
+		{
+			for (const auto& rl : a_lines) {
+				if (!rl.eol.empty())
+					return rl.eol;
+			}
+			return "\r\n";
 		}
 	}
 
@@ -92,6 +116,53 @@ namespace OptiScalerIni
 			return a_default;
 		}
 		return static_cast<int>(code);
+	}
+
+	// Parses an OptiScaler INI floating-point value strictly: accepts finite decimal numbers
+	// (including an optional leading '+') only if the entire trimmed value is a valid number
+	// with no trailing text, comments, NaN, inf, hex floats, or locale commas.
+	// Returns a_default otherwise (including empty or "auto").
+	inline float ParseStrictFloatOr(std::string_view a_val, float a_default)
+	{
+		const std::string v = detail::TrimWs(a_val);
+		if (v.empty() || detail::LowerAscii(v) == "auto")
+			return a_default;
+
+		std::string_view sv = v;
+		if (sv.front() == '+') {
+			sv.remove_prefix(1);
+			if (sv.empty() || sv.front() == '+' || sv.front() == '-')
+				return a_default;
+		}
+
+		float out = 0.0f;
+		const char* const begin = sv.data();
+		const char* const end = begin + sv.size();
+		const auto [ptr, ec] = std::from_chars(begin, end, out, std::chars_format::general);
+		if (ec != std::errc{} || ptr != end || !std::isfinite(out))
+			return a_default;
+		return out;
+	}
+
+	// True only for OptiScaler 0.9.5 free-text settings where OptiScaler uses the whole text
+	// after '=' verbatim (including any ';'). Matched case-insensitively by section and key.
+	inline bool IsFreeTextSetting(std::string_view a_section, std::string_view a_key)
+	{
+		const std::string sec = detail::LowerAscii(detail::TrimWs(a_section));
+		const std::string key = detail::LowerAscii(detail::TrimWs(a_key));
+		if (sec == "libraries")
+			return key.ends_with("path");
+		if (sec == "plugins")
+			return key == "path";
+		if (sec == "menu")
+			return key == "ttffontpath";
+		if (sec == "log")
+			return key == "logfilename";
+		if (sec == "spoofing")
+			return key == "spoofedgpuname" || key == "dxgiblacklist" || key == "registrydriver";
+		if (sec == "processfilter")
+			return key == "targetprocessname" || key == "processexclusionlist";
+		return false;
 	}
 
 	enum class AgilityPatchAction : std::uint8_t
@@ -163,8 +234,13 @@ namespace OptiScalerIni
 	}
 
 	// Losslessly updates only [a_section] a_key in raw INI text (preserving UTF-8 BOM, per-line
-	// CRLF/LF endings, blank lines, and comments). When a_dropTrailingComment is true, any trailing
-	// spaces and inline ';...' comment on that key's line are removed so OptiScaler sees a clean value.
+	// CRLF/LF endings, blank lines, and comments).
+	// - When a_dropTrailingComment is true, any trailing spaces and inline ';...' comment on that
+	//   key's line are removed (used by the startup FsrAgilitySDKUpgrade patch).
+	// - Otherwise, for non-free-text settings, any inline ';...' comment (from a_value if present,
+	//   else from the existing line) is moved to its own line directly above and only the clean
+	//   value is written on the key's line.
+	// - Free-text settings are written verbatim on the key's line without moving comments.
 	inline std::string RewriteSingleKeyInText(const std::string& a_raw, std::string_view a_section,
 		std::string_view a_key, const std::string& a_value, bool a_dropTrailingComment = false)
 	{
@@ -174,7 +250,7 @@ namespace OptiScalerIni
 			std::string eol;
 			bool isKv = false;
 			std::string prefix;
-			std::string suffix;
+			std::string rawVal;
 		};
 
 		bool hasBom = false;
@@ -207,6 +283,9 @@ namespace OptiScalerIni
 
 		const std::string secL = detail::LowerAscii(a_section);
 		const std::string keyL = detail::LowerAscii(a_key);
+		const bool freeText = IsFreeTextSetting(a_section, a_key);
+		const std::string fileEol = detail::DetectFileEol(lines);
+
 		std::string curSecL;
 		std::size_t lastMatchIdx = std::string::npos;
 		bool foundSec = false;
@@ -236,33 +315,37 @@ namespace OptiScalerIni
 			std::size_t valStart = 0;
 			while (valStart < rhs.size() && (rhs[valStart] == ' ' || rhs[valStart] == '\t'))
 				++valStart;
-			const std::size_t semi = rhs.find(';', valStart);
-			const std::string valPortion = semi == std::string::npos ? rhs.substr(valStart) : rhs.substr(valStart, semi - valStart);
-			std::size_t valEnd = valPortion.size();
-			while (valEnd > 0 && (valPortion[valEnd - 1] == ' ' || valPortion[valEnd - 1] == '\t'))
-				--valEnd;
 
 			rl.isKv = true;
 			rl.prefix = rl.text.substr(0, eq + 1) + rhs.substr(0, valStart);
-			rl.suffix = valPortion.substr(valEnd) + (semi == std::string::npos ? std::string() : rhs.substr(semi));
+			rl.rawVal = detail::TrimWs(rhs);
 			lastMatchIdx = i;
 		}
 
 		if (lastMatchIdx != std::string::npos) {
-			auto& rl = lines[lastMatchIdx];
-			if (a_dropTrailingComment) {
-				rl.suffix.clear();
+			if (a_dropTrailingComment || freeText) {
+				auto& rl = lines[lastMatchIdx];
 				rl.text = rl.prefix + a_value;
 			} else {
-				rl.text = rl.prefix + a_value + rl.suffix;
+				const auto [cleanNew, newComment] = detail::SplitInlineComment(a_value);
+				const auto [cleanOld, oldComment] = detail::SplitInlineComment(lines[lastMatchIdx].rawVal);
+				const std::string& commentToMove = !newComment.empty() ? newComment : oldComment;
+				if (!commentToMove.empty()) {
+					Line commentLine;
+					commentLine.text = commentToMove;
+					commentLine.eol = !lines[lastMatchIdx].eol.empty() ? lines[lastMatchIdx].eol : fileEol;
+					lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(lastMatchIdx), std::move(commentLine));
+					++lastMatchIdx;
+				}
+				auto& rl = lines[lastMatchIdx];
+				rl.text = rl.prefix + cleanNew;
 			}
 		} else {
-			const std::string eol = (!lines.empty() && !lines[0].eol.empty()) ? lines[0].eol : "\r\n";
 			std::size_t insertPos = secEndIdx;
 			if (!foundSec) {
 				if (!lines.empty() && lines.back().eol.empty())
-					lines.back().eol = eol;
-				lines.push_back({ std::format("[{}]", a_section), eol, false, {}, {} });
+					lines.back().eol = fileEol;
+				lines.push_back({ std::format("[{}]", a_section), fileEol, false, {}, {} });
 				insertPos = lines.size();
 			} else {
 				while (insertPos > 0) {
@@ -273,11 +356,23 @@ namespace OptiScalerIni
 						break;
 				}
 				if (insertPos > 0 && lines[insertPos - 1].eol.empty())
-					lines[insertPos - 1].eol = eol;
+					lines[insertPos - 1].eol = fileEol;
+			}
+			std::string valToWrite = a_value;
+			if (!a_dropTrailingComment && !freeText) {
+				const auto [cleanNew, newComment] = detail::SplitInlineComment(a_value);
+				if (!newComment.empty()) {
+					Line commentLine;
+					commentLine.text = newComment;
+					commentLine.eol = fileEol;
+					lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(commentLine));
+					++insertPos;
+				}
+				valToWrite = cleanNew;
 			}
 			Line rl;
-			rl.text = std::format("{}={}", a_key, a_value);
-			rl.eol = eol;
+			rl.text = std::format("{}={}", a_key, valToWrite);
+			rl.eol = fileEol;
 			rl.isKv = true;
 			rl.prefix = std::format("{}=", a_key);
 			lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(rl));

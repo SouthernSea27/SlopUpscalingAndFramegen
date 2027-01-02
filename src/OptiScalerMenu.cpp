@@ -136,22 +136,12 @@ namespace OptiScalerMenu
 
 		float ReadFloat(std::string_view a_sec, std::string_view a_key, float a_default)
 		{
-			const auto v = LowerStr(RawVal(a_sec, a_key));
-			if (v.empty() || v == "auto")
-				return a_default;
-			char* end = nullptr;
-			const float f = std::strtof(v.c_str(), &end);
-			return (end == v.c_str() || !std::isfinite(f)) ? a_default : f;
+			return OptiScalerIni::ParseStrictFloatOr(RawVal(a_sec, a_key), a_default);
 		}
 
 		int ReadInt(std::string_view a_sec, std::string_view a_key, int a_default)
 		{
-			const auto v = LowerStr(RawVal(a_sec, a_key));
-			if (v.empty() || v == "auto")
-				return a_default;
-			char* end = nullptr;
-			const long n = std::strtol(v.c_str(), &end, 0);
-			return (end == v.c_str()) ? a_default : static_cast<int>(n);
+			return OptiScalerIni::ParseStrictIntOr(RawVal(a_sec, a_key), a_default);
 		}
 
 		void ShowScaledTooltip(const char* a_text)

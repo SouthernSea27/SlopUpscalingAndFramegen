@@ -18,10 +18,9 @@ namespace OptiScalerIni
 		{
 			std::string text;  // without line ending
 			std::string eol;   // "\r\n", "\n", or "" (final line without newline)
-			// For parsed key=value lines, preserves exact prefix/suffix so comments & spacing stay intact:
+			// For parsed key=value lines, preserves exact prefix so spacing around '=' stays intact:
 			bool isKv = false;
 			std::string prefix;  // everything up to and including '=' + leading spaces before value
-			std::string suffix;  // trailing spaces + inline ';...' comment (if any)
 		};
 
 		bool g_loaded = false;
@@ -259,21 +258,16 @@ namespace OptiScalerIni
 				continue;
 			}
 
-			// Split value and optional inline '; comment', preserving spacing.
+			// Keep the whole value after '=', including any inline ';' comment, trimmed of outer spaces
+			// (matching how OptiScaler v0.9.5 reads values).
 			const std::string rhs = rl.text.substr(eq + 1);
 			std::size_t valStart = 0;
 			while (valStart < rhs.size() && (rhs[valStart] == ' ' || rhs[valStart] == '\t'))
 				++valStart;
-			const std::size_t semi = rhs.find(';', valStart);
-			const std::string valPortion = semi == std::string::npos ? rhs.substr(valStart) : rhs.substr(valStart, semi - valStart);
-			std::size_t valEnd = valPortion.size();
-			while (valEnd > 0 && (valPortion[valEnd - 1] == ' ' || valPortion[valEnd - 1] == '\t'))
-				--valEnd;
 
-			const std::string value = valPortion.substr(0, valEnd);
+			const std::string value = Trim(rhs);
 			rl.isKv = true;
 			rl.prefix = rl.text.substr(0, eq + 1) + rhs.substr(0, valStart);
-			rl.suffix = valPortion.substr(valEnd) + (semi == std::string::npos ? std::string() : rhs.substr(semi));
 
 			Entry e;
 			e.section = curSection;
@@ -285,7 +279,9 @@ namespace OptiScalerIni
 			e.keyLower = Lower(keyRaw);
 			e.commentLower = Lower(pendingComment);
 			e.lineIndex = i;
-			const std::string valLower = Lower(value);
+			// Choose widget kind and 'auto' support from the part before any ';'.
+			const auto [valBeforeComment, ignoredComment] = detail::SplitInlineComment(value);
+			const std::string valLower = Lower(valBeforeComment);
 			e.kind = InferWidgetKind(e.sectionLower, e.keyLower, valLower, e.commentLower);
 			e.acceptsAuto = (valLower == "auto") || (e.commentLower.find("(auto)") != std::string::npos);
 
@@ -356,11 +352,11 @@ namespace OptiScalerIni
 			}
 		}
 
-		const std::string eol = (!g_lines.empty() && !g_lines[0].eol.empty()) ? g_lines[0].eol : "\r\n";
+		const std::string eol = detail::DetectFileEol(g_lines);
 		if (!foundSec) {
 			if (!g_lines.empty() && g_lines.back().eol.empty())
 				g_lines.back().eol = eol;
-			g_lines.push_back({ std::format("[{}]", a_section), eol, false, {}, {} });
+			g_lines.push_back({ std::format("[{}]", a_section), eol, false, {} });
 			insertPos = g_lines.size();
 		} else {
 			// Insert before any trailing blank lines and comment block belonging to the next section header.
@@ -447,19 +443,62 @@ namespace OptiScalerIni
 			}
 		}
 
-		// Patch modified key=value lines in-place.
-		for (const auto& e : g_entries) {
-			if (!e.isLastOccurrence || e.lineIndex >= g_lines.size())
-				continue;
-			auto& rl = g_lines[e.lineIndex];
-			if (rl.isKv)
-				rl.text = rl.prefix + e.value + rl.suffix;
+		// Build updated lines in a working copy so g_lines/g_entries are only committed after disk write succeeds.
+		std::unordered_map<std::size_t, std::size_t> lineToEntry;
+		lineToEntry.reserve(g_entries.size());
+		for (std::size_t i = 0; i < g_entries.size(); ++i) {
+			const auto& e = g_entries[i];
+			if (e.isLastOccurrence && e.lineIndex < g_lines.size())
+				lineToEntry[e.lineIndex] = i;
+		}
+
+		const std::string fileEol = detail::DetectFileEol(g_lines);
+		std::vector<RawLine> newLines;
+		newLines.reserve(g_lines.size() + 8);
+		std::vector<std::size_t> oldToNewLine(g_lines.size(), 0);
+		std::vector<std::string> committedValues(g_entries.size());
+		for (std::size_t i = 0; i < g_entries.size(); ++i)
+			committedValues[i] = g_entries[i].value;
+
+		for (std::size_t lineIdx = 0; lineIdx < g_lines.size(); ++lineIdx) {
+			const auto it = lineToEntry.find(lineIdx);
+			if (it != lineToEntry.end()) {
+				const std::size_t entryIdx = it->second;
+				const auto& e = g_entries[entryIdx];
+				const auto& origRl = g_lines[lineIdx];
+				if (origRl.isKv && e.value != e.originalValue) {
+					if (IsFreeTextSetting(e.section, e.key)) {
+						oldToNewLine[lineIdx] = newLines.size();
+						RawLine updated = origRl;
+						updated.text = updated.prefix + e.value;
+						newLines.push_back(std::move(updated));
+					} else {
+						const auto [cleanNew, newComment] = detail::SplitInlineComment(e.value);
+						const auto [cleanOld, oldComment] = detail::SplitInlineComment(e.originalValue);
+						const std::string& commentToMove = !newComment.empty() ? newComment : oldComment;
+						if (!commentToMove.empty()) {
+							RawLine commentLine;
+							commentLine.text = commentToMove;
+							commentLine.eol = !origRl.eol.empty() ? origRl.eol : fileEol;
+							newLines.push_back(std::move(commentLine));
+						}
+						oldToNewLine[lineIdx] = newLines.size();
+						RawLine updated = origRl;
+						updated.text = updated.prefix + cleanNew;
+						newLines.push_back(std::move(updated));
+						committedValues[entryIdx] = cleanNew;
+					}
+					continue;
+				}
+			}
+			oldToNewLine[lineIdx] = newLines.size();
+			newLines.push_back(g_lines[lineIdx]);
 		}
 
 		std::string buf;
 		if (g_hasBom)
 			buf.append("\xEF\xBB\xBF", 3);
-		for (const auto& rl : g_lines) {
+		for (const auto& rl : newLines) {
 			buf += rl.text;
 			buf += rl.eol;
 		}
@@ -479,9 +518,15 @@ namespace OptiScalerIni
 			return SaveResult::kWriteError;
 		}
 
-		for (auto& e : g_entries) {
-			if (e.isLastOccurrence)
-				e.originalValue = e.value;
+		g_lines = std::move(newLines);
+		for (std::size_t i = 0; i < g_entries.size(); ++i) {
+			auto& e = g_entries[i];
+			if (e.lineIndex < oldToNewLine.size())
+				e.lineIndex = oldToNewLine[e.lineIndex];
+			if (e.isLastOccurrence) {
+				e.value = committedValues[i];
+				e.originalValue = committedValues[i];
+			}
 		}
 		g_loadedSize = static_cast<std::uint64_t>(buf.size());
 		g_loadedMtime = std::filesystem::last_write_time(g_iniPathW, ec);
@@ -569,14 +614,59 @@ namespace OptiScalerIni
 			return false;
 		}
 
+		std::string writtenVal = a_value;
 		if (g_loaded) {
-			SetValue(a_section, a_key, a_value);
+			const bool freeText = IsFreeTextSetting(a_section, a_key);
+			const std::string fileEol = detail::DetectFileEol(g_lines);
 			if (auto* e = Find(a_section, a_key)) {
-				e->originalValue = a_value;
 				if (e->lineIndex < g_lines.size() && g_lines[e->lineIndex].isKv) {
-					if (a_dropTrailingComment)
-						g_lines[e->lineIndex].suffix.clear();
-					g_lines[e->lineIndex].text = g_lines[e->lineIndex].prefix + e->value + g_lines[e->lineIndex].suffix;
+					if (a_dropTrailingComment || freeText) {
+						writtenVal = a_value;
+						g_lines[e->lineIndex].text = g_lines[e->lineIndex].prefix + writtenVal;
+					} else {
+						const auto [cleanNew, newComment] = detail::SplitInlineComment(a_value);
+						const auto [cleanOld, oldComment] = detail::SplitInlineComment(e->originalValue);
+						const std::string& commentToMove = !newComment.empty() ? newComment : oldComment;
+						if (!commentToMove.empty()) {
+							const std::size_t insertIdx = e->lineIndex;
+							RawLine commentLine;
+							commentLine.text = commentToMove;
+							commentLine.eol = !g_lines[insertIdx].eol.empty() ? g_lines[insertIdx].eol : fileEol;
+							g_lines.insert(g_lines.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(commentLine));
+							for (auto& existing : g_entries) {
+								if (existing.lineIndex >= insertIdx)
+									++existing.lineIndex;
+							}
+						}
+						writtenVal = cleanNew;
+						g_lines[e->lineIndex].text = g_lines[e->lineIndex].prefix + writtenVal;
+					}
+				} else if (!a_dropTrailingComment && !freeText) {
+					writtenVal = detail::SplitInlineComment(a_value).first;
+				}
+				e->value = writtenVal;
+				e->originalValue = writtenVal;
+			} else {
+				std::string commentToMove;
+				if (!a_dropTrailingComment && !freeText) {
+					const auto [cleanNew, newComment] = detail::SplitInlineComment(a_value);
+					writtenVal = cleanNew;
+					commentToMove = newComment;
+				}
+				SetValue(a_section, a_key, writtenVal);
+				if (auto* inserted = Find(a_section, a_key)) {
+					if (!commentToMove.empty() && inserted->lineIndex < g_lines.size()) {
+						const std::size_t insertIdx = inserted->lineIndex;
+						RawLine commentLine;
+						commentLine.text = commentToMove;
+						commentLine.eol = !g_lines[insertIdx].eol.empty() ? g_lines[insertIdx].eol : fileEol;
+						g_lines.insert(g_lines.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(commentLine));
+						for (auto& existing : g_entries) {
+							if (existing.lineIndex >= insertIdx)
+								++existing.lineIndex;
+						}
+					}
+					inserted->originalValue = writtenVal;
 				}
 			}
 			if (matchedLoadedState) {
@@ -586,7 +676,7 @@ namespace OptiScalerIni
 		}
 		if (a_markSaved) {
 			g_savedThisSession = true;
-			logger::info("[OptiScalerIni] Updated [{}] {}={} on disk", a_section, a_key, a_value);
+			logger::info("[OptiScalerIni] Updated [{}] {}={} on disk", a_section, a_key, writtenVal);
 		}
 		return true;
 	}
