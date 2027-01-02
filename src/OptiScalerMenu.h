@@ -30,9 +30,39 @@ namespace OptiScalerMenu
 		double refresh = 60.0;
 	};
 
+	struct LayoutScale
+	{
+		float uiScale = 1.0f;
+		float fontFactor = 1.0f;
+	};
+
+	// Shared scale calculation from current viewport size and [Menu] Scale.
+	LayoutScale ComputeLayoutScale(float a_viewportW, float a_viewportH);
+
+	// RAII scope applying OptiScaler 0.9.5 theme colours and style vars (dark and light).
+	// Pass a_applyFontScale=false before ImGui::Begin for the standalone window,
+	// and true when scoped inside an existing window.
+	struct ScopedTheme
+	{
+		ScopedTheme(float a_viewportW, float a_viewportH, bool a_applyFontScale);
+		~ScopedTheme();
+		ScopedTheme(const ScopedTheme&) = delete;
+		ScopedTheme& operator=(const ScopedTheme&) = delete;
+
+		int pushedColors = 0;
+		int pushedVars = 0;
+		bool appliedFontScale = false;
+	};
+
 	// Renders the shared OptiScaler UI. When a_standaloneWindow is true, draws the Close button
 	// and calls a_onClose when the user clicks Close or presses Escape/hotkey.
 	void RenderBody(const StatusView& a_st, bool a_standaloneWindow, bool* a_requestClose = nullptr);
+
+	// Poll OptiScaler's own keybind capture (menu shortcut, keybinds rows, full editor) once per ImGui frame
+	// BEFORE drawing any widgets, so a cancelling click is swallowed before widgets can react.
+	void PollCaptureForFrame(int a_frameCount);
+	bool IsSwallowingMouse();
+	bool IsSwallowingEscape();
 
 	// True while any OptiScaler keybind button is actively capturing a key press.
 	bool IsCapturingKey();

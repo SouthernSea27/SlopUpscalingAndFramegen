@@ -14,8 +14,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace OptiScalerMenu
@@ -36,6 +38,12 @@ namespace OptiScalerMenu
 		int g_fullEditorCapturingIdx = -1;
 		std::string g_capturingKeybind;       // e.g. "ShortcutKey", "FpsShortcutKey", ...
 		bool g_capturingDirectDisk = false;   // true when capturing ShortcutKey from top strip / Overlay tab
+		std::unordered_set<int> g_optiCaptureIgnoreUntilUp;
+		std::uint32_t g_optiSwallowMouseMask = 0;  // bit 0 = LMB, bit 1 = RMB
+		bool g_optiSwallowMouseFresh = false;
+		bool g_optiSwallowEsc = false;
+		bool g_optiSwallowEscFresh = false;
+		int g_optiLastPollFrame = -1;
 		std::string g_hotkeyCollisionMsg;
 		std::uint64_t g_hotkeyCollisionMs = 0;
 		constexpr std::uint64_t kClashAutoClearMs = 4500;
@@ -53,6 +61,7 @@ namespace OptiScalerMenu
 		float g_activeFontScale = 1.0f;
 		float g_uiScale = 1.0f;
 		float g_fontFactor = 1.0f;
+		ImVec4 g_activeWindowBg{ 0.09f, 0.09f, 0.10f, 0.99f };
 
 		std::string LowerStr(std::string_view a_s)
 		{
@@ -176,51 +185,37 @@ namespace OptiScalerMenu
 			}
 		}
 
-		// ---- Responsive Layout & Scaling Scope (preserves SMF / Slop dark theme colors) -------
-		struct OptiThemeScope
+		struct ScopedFontScale
 		{
-			int pushedVars = 0;
+			explicit ScopedFontScale(float a_scale) { ImGui::SetWindowFontScale(a_scale); }
+			~ScopedFontScale() { ImGui::SetWindowFontScale(1.0f); }
+			ScopedFontScale(const ScopedFontScale&) = delete;
+			ScopedFontScale& operator=(const ScopedFontScale&) = delete;
+		};
 
-			OptiThemeScope(float a_viewportW, float a_viewportH)
+		struct ScopedDisabled
+		{
+			bool active = false;
+			explicit ScopedDisabled(bool a_disabled) : active(a_disabled)
 			{
-				const float vpW = a_viewportW > 100.0f ? a_viewportW : 1920.0f;
-				const float vpH = a_viewportH > 100.0f ? a_viewportH : 1080.0f;
-				const float iniScale = ReadFloat("Menu", "Scale", 1.0f);
-				const float clampedIniScale = std::clamp(iniScale, 0.5f, 2.0f);
-				const float baseScale = std::min(vpW / 1920.0f, vpH / 1080.0f);
-				g_uiScale = std::clamp(baseScale * clampedIniScale, 0.65f, 2.25f);
-
-				// Readable minimum font size floor (11.5 px) scaled from the actual draw viewport.
-				const float curFontSize = std::max(10.0f, ImGui::GetFontSize());
-				const float targetPx = std::max(11.5f, 14.0f * g_uiScale);
-				g_fontFactor = targetPx / 14.0f;
-				g_activeFontScale = std::clamp(targetPx / curFontSize, 0.50f, 1.50f);
-
-				auto pushVarF = [&](ImGuiStyleVar idx, float v) {
-					ImGui::PushStyleVar(idx, v);
-					++pushedVars;
-				};
-				auto pushVarV = [&](ImGuiStyleVar idx, ImVec2 v) {
-					ImGui::PushStyleVar(idx, v);
-					++pushedVars;
-				};
-				pushVarF(ImGuiStyleVar_FrameRounding, 3.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_GrabRounding, 3.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_ChildRounding, 3.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_ScrollbarSize, 10.0f * g_uiScale);
-				pushVarF(ImGuiStyleVar_GrabMinSize, 10.0f * g_uiScale);
-				pushVarV(ImGuiStyleVar_FramePadding, ImVec2{ 4.0f * g_uiScale, 3.0f * g_uiScale });
-				pushVarV(ImGuiStyleVar_ItemSpacing, ImVec2{ 6.0f * g_uiScale, 4.0f * g_uiScale });
-				pushVarV(ImGuiStyleVar_CellPadding, ImVec2{ 6.0f * g_uiScale, 2.0f * g_uiScale });
-
-				ImGui::SetWindowFontScale(g_activeFontScale);
+				if (active)
+					ImGui::BeginDisabled(true);
 			}
-
-			~OptiThemeScope()
+			~ScopedDisabled()
 			{
-				ImGui::SetWindowFontScale(1.0f);
-				ImGui::PopStyleVar(pushedVars);
+				if (active)
+					ImGui::EndDisabled();
 			}
+			ScopedDisabled(const ScopedDisabled&) = delete;
+			ScopedDisabled& operator=(const ScopedDisabled&) = delete;
+		};
+
+		struct ScopedEndChild
+		{
+			~ScopedEndChild() { ImGui::EndChild(); }
+			ScopedEndChild() = default;
+			ScopedEndChild(const ScopedEndChild&) = delete;
+			ScopedEndChild& operator=(const ScopedEndChild&) = delete;
 		};
 
 		float CalcTextW(const char* a_text)
@@ -230,6 +225,21 @@ namespace OptiScalerMenu
 			ImVec2 sz{};
 			ImGui::CalcTextSize(&sz, a_text, nullptr, true, -1.0f);
 			return sz.x;
+		}
+
+		float CalcTrailingReserve(const char* a_label, bool a_hasHelp, bool a_reserveRestart)
+		{
+			const ImGuiStyle* st = ImGui::GetStyle();
+			const float innerGap = st ? st->ItemInnerSpacing.x : (4.0f * g_uiScale);
+			float w = 0.0f;
+			const float labelW = CalcTextW(a_label);
+			if (labelW > 0.0f)
+				w += innerGap + labelW;
+			if (a_hasHelp)
+				w += 4.0f * g_uiScale + CalcTextW("(?)");
+			if (a_reserveRestart)
+				w += 6.0f * g_uiScale + CalcTextW("restart");
+			return std::ceil(w + 2.0f);
 		}
 
 		float CalcButtonW(const char* a_label)
@@ -303,14 +313,17 @@ namespace OptiScalerMenu
 
 		bool OptiSliderFloat(std::string_view a_sec, std::string_view a_key, const char* a_label,
 			float a_min, float a_max, float a_default, const char* a_fmt = "%.3f", int a_decimals = 3,
-			const char* a_tip = nullptr, float a_width = 0.0f, bool a_disabled = false)
+			const char* a_tip = nullptr, float a_width = 0.0f, bool a_disabled = false, float a_minReserve = 0.0f)
 		{
 			float v = std::clamp(ReadFloat(a_sec, a_key, a_default), a_min, a_max);
 			ImGui::BeginDisabled(a_disabled);
-			if (a_width > 0.0f)
+			if (a_width > 0.0f) {
 				ImGui::SetNextItemWidth(a_width * g_uiScale);
-			else
-				ImGui::SetNextItemWidth(-120.0f * g_uiScale);
+			} else {
+				const float measured = CalcTrailingReserve(a_label, a_tip != nullptr && a_tip[0] != '\0', true);
+				const float reserve = std::max({ 120.0f * g_uiScale, measured, a_minReserve });
+				ImGui::SetNextItemWidth(-reserve);
+			}
 			const std::string id = std::format("{}##opti_{}_{}", a_label, a_sec, a_key);
 			bool changed = ImGui::SliderFloat(id.c_str(), &v, a_min, a_max, a_fmt);
 			if (changed)
@@ -329,13 +342,16 @@ namespace OptiScalerMenu
 		}
 
 		bool OptiSliderInt(std::string_view a_sec, std::string_view a_key, const char* a_label,
-			int a_min, int a_max, int a_default, const char* a_tip = nullptr, float a_width = 0.0f)
+			int a_min, int a_max, int a_default, const char* a_tip = nullptr, float a_width = 0.0f, float a_minReserve = 0.0f)
 		{
 			int v = std::clamp(ReadInt(a_sec, a_key, a_default), a_min, a_max);
-			if (a_width > 0.0f)
+			if (a_width > 0.0f) {
 				ImGui::SetNextItemWidth(a_width * g_uiScale);
-			else
-				ImGui::SetNextItemWidth(-120.0f * g_uiScale);
+			} else {
+				const float measured = CalcTrailingReserve(a_label, a_tip != nullptr && a_tip[0] != '\0', true);
+				const float reserve = std::max({ 120.0f * g_uiScale, measured, a_minReserve });
+				ImGui::SetNextItemWidth(-reserve);
+			}
 			const std::string id = std::format("{}##opti_{}_{}", a_label, a_sec, a_key);
 			bool changed = ImGui::SliderInt(id.c_str(), &v, a_min, a_max);
 			if (changed)
@@ -434,27 +450,65 @@ namespace OptiScalerMenu
 			return changed;
 		}
 
-		// ---- Keybind Capture Helper (single Win32 VK, Escape cancels, Backspace unbinds) ------
+		// ---- Keybind Capture Helper (single Win32 VK, Escape or LMB/RMB cancels, Backspace unbinds) ------
+		constexpr int kOptiBindVks[] = {
+			VK_INSERT, VK_HOME, VK_END, VK_DELETE, VK_PRIOR, VK_NEXT, VK_PAUSE, VK_SCROLL, VK_TAB, VK_OEM_3,
+			VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
+			VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9
+		};
+
+		std::unordered_set<int> SnapshotOptiCaptureDownVks()
+		{
+			std::unordered_set<int> down;
+			const auto addIfDown = [&](int a_vk) {
+				if (GetAsyncKeyState(a_vk) & 0x8000)
+					down.insert(a_vk);
+			};
+			addIfDown(VK_LBUTTON);
+			addIfDown(VK_RBUTTON);
+			addIfDown(VK_ESCAPE);
+			addIfDown(VK_BACK);
+			for (int vk : kOptiBindVks)
+				addIfDown(vk);
+			for (int vk = '0'; vk <= '9'; ++vk)
+				addIfDown(vk);
+			for (int vk = 'A'; vk <= 'Z'; ++vk)
+				addIfDown(vk);
+			return down;
+		}
+
+		void BeginOptiKeyCapture(std::string a_keybind, bool a_directDisk, int a_fullEditorIdx)
+		{
+			g_capturingKeybind = std::move(a_keybind);
+			g_capturingDirectDisk = a_directDisk;
+			g_fullEditorCapturingIdx = a_fullEditorIdx;
+			g_optiCaptureIgnoreUntilUp = SnapshotOptiCaptureDownVks();
+			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
+			g_lastDrawMs = GetTickCount64();
+		}
+
+		void CancelOptiKeyCapture()
+		{
+			g_capturingKeybind.clear();
+			g_capturingDirectDisk = false;
+			g_fullEditorCapturingIdx = -1;
+			g_optiCaptureIgnoreUntilUp.clear();
+		}
+
 		int PollPressedVk()
 		{
-			if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
-				return -2;  // cancel
-			if (GetAsyncKeyState(VK_BACK) & 0x8000)
+			if ((GetAsyncKeyState(VK_BACK) & 0x8000) && !g_optiCaptureIgnoreUntilUp.contains(VK_BACK))
 				return -1;  // unbind
-			static constexpr int kVks[] = {
-				VK_INSERT, VK_HOME, VK_END, VK_DELETE, VK_PRIOR, VK_NEXT, VK_PAUSE, VK_SCROLL, VK_TAB, VK_OEM_3,
-				VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
-				VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9
-			};
-			for (int vk : kVks) {
-				if (GetAsyncKeyState(vk) & 0x8000)
+			for (int vk : kOptiBindVks) {
+				if ((GetAsyncKeyState(vk) & 0x8000) && !g_optiCaptureIgnoreUntilUp.contains(vk))
 					return vk;
 			}
 			for (int vk = '0'; vk <= '9'; ++vk)
-				if (GetAsyncKeyState(vk) & 0x8000)
+				if ((GetAsyncKeyState(vk) & 0x8000) && !g_optiCaptureIgnoreUntilUp.contains(vk))
 					return vk;
 			for (int vk = 'A'; vk <= 'Z'; ++vk)
-				if (GetAsyncKeyState(vk) & 0x8000)
+				if ((GetAsyncKeyState(vk) & 0x8000) && !g_optiCaptureIgnoreUntilUp.contains(vk))
 					return vk;
 			return 0;
 		}
@@ -489,27 +543,6 @@ namespace OptiScalerMenu
 			return true;
 		}
 
-		void ProcessKeybindCapture()
-		{
-			if (g_capturingKeybind.empty())
-				return;
-			const int hit = PollPressedVk();
-			if (hit == 0)
-				return;
-			if (hit == -2) {
-				g_capturingKeybind.clear();
-				g_capturingDirectDisk = false;
-				return;
-			}
-			if (g_capturingKeybind == "ShortcutKey") {
-				ApplyOptiShortcutKey(hit, g_capturingDirectDisk);
-			} else {
-				OptiScalerIni::SetValue("Menu", g_capturingKeybind, hit < 0 ? "-1" : OptiScalerIni::FormatVkValue(hit));
-			}
-			g_capturingKeybind.clear();
-			g_capturingDirectDisk = false;
-		}
-
 		void RenderKeybindRow(const char* a_label, const char* a_iniKey, int a_defaultVk, bool a_isMenuShortcut = false)
 		{
 			const bool capturing = (g_capturingKeybind == a_iniKey);
@@ -519,12 +552,9 @@ namespace OptiScalerMenu
 
 			if (ImGui::Button(std::format("{}##kb_{}", a_label, a_iniKey).c_str(), ImVec2{ 130.0f * g_uiScale, 0.0f })) {
 				if (capturing) {
-					g_capturingKeybind.clear();
-					g_capturingDirectDisk = false;
+					CancelOptiKeyCapture();
 				} else {
-					g_capturingKeybind = a_iniKey;
-					g_capturingDirectDisk = false;
-					g_hotkeyCollisionMsg.clear();
+					BeginOptiKeyCapture(a_iniKey, false, -1);
 				}
 			}
 			ImGui::SameLine();
@@ -539,10 +569,8 @@ namespace OptiScalerMenu
 				} else {
 					OptiScalerIni::SetValue("Menu", a_iniKey, "auto");
 				}
-				if (capturing) {
-					g_capturingKeybind.clear();
-					g_capturingDirectDisk = false;
-				}
+				if (capturing)
+					CancelOptiKeyCapture();
 			}
 			ShowScaledTooltip("Reset to default (auto)");
 			RestartMarker("Menu", a_iniKey);
@@ -567,21 +595,13 @@ namespace OptiScalerMenu
 
 			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
 				const bool capturing = (g_fullEditorCapturingIdx == static_cast<int>(a_idx));
-				if (capturing) {
-					const int hit = PollPressedVk();
-					if (hit == -2) {
-						g_fullEditorCapturingIdx = -1;
-					} else if (hit != 0) {
-						if (e.sectionLower == "menu" && e.keyLower == "shortcutkey")
-							ApplyOptiShortcutKey(hit, false);
-						else
-							e.value = (hit < 0) ? "-1" : OptiScalerIni::FormatVkValue(hit);
-						g_fullEditorCapturingIdx = -1;
-					}
-				}
 				const std::string btnText = capturing ? "Key? (Esc)" : OptiScalerIni::VkDisplayName(e.value);
-				if (ImGui::Button(std::format("{}##fhk_{}", btnText, a_idx).c_str(), ImVec2{ 95.0f * g_uiScale, 0.0f }))
-					g_fullEditorCapturingIdx = capturing ? -1 : static_cast<int>(a_idx);
+				if (ImGui::Button(std::format("{}##fhk_{}", btnText, a_idx).c_str(), ImVec2{ 95.0f * g_uiScale, 0.0f })) {
+					if (capturing)
+						CancelOptiKeyCapture();
+					else
+						BeginOptiKeyCapture({}, false, static_cast<int>(a_idx));
+				}
 				ShowScaledTooltip(tooltip.c_str());
 				ImGui::SameLine();
 				if (ImGui::SmallButton(std::format("Off##fhko_{}", a_idx).c_str()))
@@ -709,6 +729,327 @@ namespace OptiScalerMenu
 		}
 	}
 
+	LayoutScale ComputeLayoutScale(float a_viewportW, float a_viewportH)
+	{
+		const float vpW = a_viewportW > 100.0f ? a_viewportW : 1920.0f;
+		const float vpH = a_viewportH > 100.0f ? a_viewportH : 1080.0f;
+		const float iniScale = ReadFloat("Menu", "Scale", 1.0f);
+		const float clampedIniScale = std::clamp(iniScale, 0.5f, 2.0f);
+		const float baseScale = std::min(vpW / 1920.0f, vpH / 1080.0f);
+
+		LayoutScale out;
+		out.uiScale = std::clamp(baseScale * clampedIniScale, 0.65f, 2.25f);
+		const float targetPx = std::max(11.5f, 14.0f * out.uiScale);
+		out.fontFactor = targetPx / 14.0f;
+		return out;
+	}
+
+	// OptiScaler v0.9.5 ApplyThemeStyle() colour formulas (OptiScaler/menu/menu_common.cpp:1824).
+	ScopedTheme::ScopedTheme(float a_viewportW, float a_viewportH, bool a_applyFontScale)
+	{
+		const auto scale = ComputeLayoutScale(a_viewportW, a_viewportH);
+		g_uiScale = scale.uiScale;
+		g_fontFactor = scale.fontFactor;
+		const float curFontSize = std::max(10.0f, ImGui::GetFontSize());
+		const float targetPx = 14.0f * g_fontFactor;
+		g_activeFontScale = std::clamp(targetPx / curFontSize, 0.50f, 1.50f);
+
+		const bool lightTheme = ReadBool("Menu", "LightTheme", false);
+
+		auto Clamp01 = [](float v) { return std::max(0.0f, std::min(v, 1.0f)); };
+		auto Mix = [](const ImVec4& a, const ImVec4& b, float t, float alpha = 1.0f) {
+			return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, alpha);
+		};
+		auto Luminance = [](const ImVec4& c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; };
+		auto Saturate = [&](const ImVec4& color, float amount) {
+			const float lum = Luminance(color);
+			return ImVec4(Clamp01(lum + (color.x - lum) * amount), Clamp01(lum + (color.y - lum) * amount),
+				Clamp01(lum + (color.z - lum) * amount), color.w);
+		};
+
+		const ImVec4 accent(
+			ReadFloat("Menu", "AccentColorR", 0.00f),
+			ReadFloat("Menu", "AccentColorG", 0.40f),
+			ReadFloat("Menu", "AccentColorB", 0.77f),
+			1.0f);
+		const ImVec4 bgAccent(
+			ReadFloat("Menu", "BGColorR", 0.00f),
+			ReadFloat("Menu", "BGColorG", 0.00f),
+			ReadFloat("Menu", "BGColorB", 0.00f),
+			1.0f);
+		const float bgAlpha = ReadFloat("Menu", "BGColorA", 0.99f);
+		const float minAlpha = bgAlpha >= 0.5f ? bgAlpha : 0.5f;
+
+		const ImVec4 bgDark = lightTheme ? ImVec4(0.80f, 0.82f, 0.86f, 1.00f) : ImVec4(0.09f, 0.09f, 0.10f, 1.00f);
+		const ImVec4 bgMid = lightTheme ? ImVec4(0.89f, 0.91f, 0.95f, 1.00f) : ImVec4(0.11f, 0.11f, 0.12f, 1.00f);
+		const ImVec4 bgLight = lightTheme ? ImVec4(0.96f, 0.97f, 0.99f, 1.00f) : ImVec4(0.14f, 0.14f, 0.15f, 1.00f);
+
+		const ImVec4 textPrimary = lightTheme ? ImVec4(0.05f, 0.06f, 0.08f, 1.00f) : ImVec4(0.90f, 0.93f, 0.95f, 1.00f);
+		const ImVec4 textDim = lightTheme ? ImVec4(0.22f, 0.25f, 0.31f, 1.00f) : ImVec4(0.54f, 0.58f, 0.62f, 1.00f);
+
+		const ImVec4 borderCol = lightTheme ? ImVec4(0.35f, 0.40f, 0.50f, 1.00f) : ImVec4(0.24f, 0.24f, 0.26f, 1.00f);
+		const ImVec4 dimBg = lightTheme ? ImVec4(0.30f, 0.33f, 0.38f, 0.20f) : ImVec4(0.09f, 0.10f, 0.13f, 0.20f);
+		const ImVec4 modalDimBg = lightTheme ? ImVec4(0.22f, 0.24f, 0.28f, 0.55f) : ImVec4(0.04f, 0.04f, 0.07f, 0.55f);
+
+		auto BgTint = [&](const ImVec4& base, float strength = 1.0f, float alpha = 1.0f) {
+			const float t = lightTheme ? (0.180f * strength) : (0.120f * strength);
+			return Mix(base, bgAccent, t, alpha);
+		};
+		auto AccentSoft = [&](float alpha = 1.0f) {
+			return lightTheme ? Mix(bgLight, accent, 0.14f, alpha) : Mix(bgDark, accent, 0.32f, alpha);
+		};
+		auto AccentMed = [&](float alpha = 1.0f) {
+			return lightTheme ? Mix(bgLight, accent, 0.42f, alpha) : Mix(bgDark, accent, 0.55f, alpha);
+		};
+		auto AccentStrong = [&](float alpha = 1.0f) { return ImVec4(accent.x, accent.y, accent.z, alpha); };
+
+		const ImVec4 bgTitle = AccentSoft();
+
+		auto SurfaceHover = [&](float alpha = 1.0f) {
+			return lightTheme ? Mix(bgLight, accent, 0.12f, alpha) : Mix(bgLight, accent, 0.18f, alpha);
+		};
+		auto SurfaceActive = [&](float alpha = 1.0f) {
+			return lightTheme ? Mix(bgLight, accent, 0.20f, alpha) : Mix(bgLight, accent, 0.28f, alpha);
+		};
+		auto TitleActive = [&](float alpha = 1.0f) {
+			return lightTheme ? Mix(bgTitle, accent, 0.18f, alpha) : Mix(bgTitle, accent, 0.16f, alpha);
+		};
+		auto PlotAccent = [&](float alpha = 1.0f) {
+			if (lightTheme)
+				return Mix(accent, ImVec4(0.00f, 0.00f, 0.00f, 1.00f), 0.20f, alpha);
+			return Mix(accent, ImVec4(1.00f, 1.00f, 1.00f, 1.00f), 0.35f, alpha);
+		};
+		auto PlotAccentHovered = [&](float alpha = 1.0f) {
+			if (lightTheme)
+				return Mix(PlotAccent(alpha), ImVec4(0.00f, 0.00f, 0.00f, 1.00f), 0.15f, alpha);
+			return Mix(PlotAccent(alpha), ImVec4(1.00f, 1.00f, 1.00f, 1.00f), 0.25f, alpha);
+		};
+		auto AccentReadable = [&](float alpha = 1.0f) {
+			ImVec4 a = Saturate(accent, lightTheme ? 1.35f : 1.25f);
+			const float lum = Luminance(a);
+			if (lightTheme && lum > 0.72f)
+				a = Mix(a, ImVec4(0.0f, 0.0f, 0.0f, 1.0f), 0.35f, 1.0f);
+			if (!lightTheme && lum < 0.25f)
+				a = Mix(a, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.30f, 1.0f);
+			return ImVec4(a.x, a.y, a.z, alpha);
+		};
+
+		auto pushCol = [&](ImGuiCol idx, const ImVec4& col) {
+			ImGui::PushStyleColor(idx, col);
+			++pushedColors;
+		};
+		auto pushVarF = [&](ImGuiStyleVar idx, float v) {
+			ImGui::PushStyleVar(idx, v);
+			++pushedVars;
+		};
+		auto pushVarV = [&](ImGuiStyleVar idx, ImVec2 v) {
+			ImGui::PushStyleVar(idx, v);
+			++pushedVars;
+		};
+
+		const ImVec4 windowBg = BgTint(bgDark, 1.00f, bgAlpha);
+		g_activeWindowBg = windowBg;
+
+		pushCol(ImGuiCol_Text, textPrimary);
+		pushCol(ImGuiCol_TextDisabled, textDim);
+
+		pushCol(ImGuiCol_WindowBg, windowBg);
+		pushCol(ImGuiCol_ChildBg, BgTint(bgMid, 1.10f, minAlpha + 0.1f));
+		pushCol(ImGuiCol_PopupBg,
+			lightTheme ? BgTint(bgLight, 0.90f) : BgTint(ImVec4(0.09f, 0.10f, 0.13f, 0.97f), 0.90f, 0.97f));
+		pushCol(ImGuiCol_MenuBarBg, BgTint(bgDark, 0.85f));
+		pushCol(ImGuiCol_DockingEmptyBg, BgTint(bgDark, 0.75f));
+
+		pushCol(ImGuiCol_Border, borderCol);
+		pushCol(ImGuiCol_BorderShadow, ImVec4(0.00f, 0.00f, 0.00f, 0.00f));
+
+		pushCol(ImGuiCol_FrameBg, BgTint(bgLight, 0.50f, minAlpha + 0.15f));
+		pushCol(ImGuiCol_FrameBgHovered, SurfaceHover());
+		pushCol(ImGuiCol_FrameBgActive, SurfaceActive());
+
+		pushCol(ImGuiCol_TitleBg, BgTint(bgTitle, 0.40f));
+		pushCol(ImGuiCol_TitleBgActive, TitleActive());
+		pushCol(ImGuiCol_TitleBgCollapsed, ImVec4(bgTitle.x, bgTitle.y, bgTitle.z, 0.75f));
+
+		pushCol(ImGuiCol_ScrollbarBg, BgTint(bgDark, 0.60f, minAlpha + 0.2f));
+		pushCol(ImGuiCol_ScrollbarGrab, AccentSoft());
+		pushCol(ImGuiCol_ScrollbarGrabHovered, AccentMed());
+		pushCol(ImGuiCol_ScrollbarGrabActive, AccentStrong());
+
+		pushCol(ImGuiCol_CheckMark, AccentReadable());
+		pushCol(ImGuiCol_SliderGrab, AccentMed());
+		pushCol(ImGuiCol_SliderGrabActive, AccentReadable());
+
+		pushCol(ImGuiCol_Button, AccentSoft());
+		pushCol(ImGuiCol_ButtonHovered, AccentMed());
+		pushCol(ImGuiCol_ButtonActive, AccentStrong());
+
+		pushCol(ImGuiCol_Header, AccentSoft(0.90f));
+		pushCol(ImGuiCol_HeaderHovered, AccentMed(0.95f));
+		pushCol(ImGuiCol_HeaderActive, AccentStrong());
+
+		pushCol(ImGuiCol_Separator, borderCol);
+		pushCol(ImGuiCol_SeparatorHovered, AccentMed(0.85f));
+		pushCol(ImGuiCol_SeparatorActive, AccentStrong());
+
+		pushCol(ImGuiCol_ResizeGrip, AccentSoft(0.30f));
+		pushCol(ImGuiCol_ResizeGripHovered, AccentStrong(0.70f));
+		pushCol(ImGuiCol_ResizeGripActive, AccentStrong(0.95f));
+
+		pushCol(ImGuiCol_Tab, AccentSoft());
+		pushCol(ImGuiCol_TabHovered, AccentMed());
+		pushCol(ImGuiCol_TabActive, AccentSoft());
+		pushCol(ImGuiCol_TabUnfocused, BgTint(bgDark, 0.60f));
+		pushCol(ImGuiCol_TabUnfocusedActive, AccentSoft(0.75f));
+
+		pushCol(ImGuiCol_DockingPreview, AccentStrong(0.70f));
+
+		pushCol(ImGuiCol_PlotLines, PlotAccent());
+		pushCol(ImGuiCol_PlotLinesHovered, PlotAccentHovered());
+		pushCol(ImGuiCol_PlotHistogram, PlotAccent(0.85f));
+		pushCol(ImGuiCol_PlotHistogramHovered, PlotAccentHovered());
+
+		pushCol(ImGuiCol_TableHeaderBg, BgTint(bgMid, 0.80f, minAlpha + 0.25f));
+		pushCol(ImGuiCol_TableBorderStrong, borderCol);
+		pushCol(ImGuiCol_TableBorderLight, lightTheme ? ImVec4(0.68f, 0.72f, 0.80f, 1.00f) : AccentSoft());
+		pushCol(ImGuiCol_TableRowBg, ImVec4(0.00f, 0.00f, 0.00f, 0.0f));
+		pushCol(ImGuiCol_TableRowBgAlt, lightTheme ? ImVec4(0.00f, 0.00f, 0.00f, 0.045f) : ImVec4(1.00f, 1.00f, 1.00f, 0.03f));
+
+		pushCol(ImGuiCol_TextSelectedBg, AccentMed(0.38f));
+		pushCol(ImGuiCol_DragDropTarget, AccentStrong(0.90f));
+		pushCol(ImGuiCol_NavHighlight, AccentReadable());
+		pushCol(ImGuiCol_NavWindowingHighlight, AccentStrong(0.70f));
+		pushCol(ImGuiCol_NavWindowingDimBg, dimBg);
+		pushCol(ImGuiCol_ModalWindowDimBg, modalDimBg);
+
+		pushVarF(ImGuiStyleVar_WindowRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_ChildRounding, 1.0f);
+		pushVarF(ImGuiStyleVar_FrameRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_PopupRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_ScrollbarRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_GrabRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_TabRounding, 2.0f);
+		pushVarF(ImGuiStyleVar_WindowBorderSize, 1.0f);
+		pushVarF(ImGuiStyleVar_PopupBorderSize, 1.0f);
+		pushVarF(ImGuiStyleVar_FrameBorderSize, lightTheme ? 1.0f : 0.0f);
+		pushVarF(ImGuiStyleVar_TabBorderSize, lightTheme ? 1.0f : 0.0f);
+		pushVarF(ImGuiStyleVar_ScrollbarSize, 10.0f * g_uiScale);
+		pushVarF(ImGuiStyleVar_GrabMinSize, 10.0f * g_uiScale);
+		pushVarV(ImGuiStyleVar_FramePadding, ImVec2{ 4.0f * g_uiScale, 3.0f * g_uiScale });
+		pushVarV(ImGuiStyleVar_ItemSpacing, ImVec2{ 6.0f * g_uiScale, 4.0f * g_uiScale });
+		pushVarV(ImGuiStyleVar_CellPadding, ImVec2{ 6.0f * g_uiScale, 2.0f * g_uiScale });
+
+		if (a_applyFontScale) {
+			ImGui::SetWindowFontScale(g_activeFontScale);
+			appliedFontScale = true;
+		}
+	}
+
+	ScopedTheme::~ScopedTheme()
+	{
+		if (appliedFontScale)
+			ImGui::SetWindowFontScale(1.0f);
+		if (pushedColors > 0)
+			ImGui::PopStyleColor(pushedColors);
+		if (pushedVars > 0)
+			ImGui::PopStyleVar(pushedVars);
+	}
+
+	void PollCaptureForFrame(int a_frameCount)
+	{
+		if (a_frameCount >= 0 && a_frameCount == g_optiLastPollFrame)
+			return;
+		g_optiLastPollFrame = a_frameCount;
+
+		const bool uiLmbActive = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+		const bool uiRmbActive = ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+		const bool uiEscActive = ImGui::IsKeyDown(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+
+		if (!g_optiSwallowMouseFresh) {
+			if ((g_optiSwallowMouseMask & 1u) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !uiLmbActive)
+				g_optiSwallowMouseMask &= ~1u;
+			if ((g_optiSwallowMouseMask & 2u) && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000) && !uiRmbActive)
+				g_optiSwallowMouseMask &= ~2u;
+		}
+		g_optiSwallowMouseFresh = false;
+
+		if (!g_optiSwallowEscFresh) {
+			if (g_optiSwallowEsc && !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !uiEscActive)
+				g_optiSwallowEsc = false;
+		}
+		g_optiSwallowEscFresh = false;
+
+		const std::uint64_t nowMs = GetTickCount64();
+		if (IsCapturingKey() && g_lastDrawMs != 0 && (nowMs - g_lastDrawMs) > 350) {
+			CancelOptiKeyCapture();
+		}
+		g_lastDrawMs = nowMs;
+
+		if (!IsCapturingKey())
+			return;
+
+		for (auto it = g_optiCaptureIgnoreUntilUp.begin(); it != g_optiCaptureIgnoreUntilUp.end();) {
+			if ((GetAsyncKeyState(*it) & 0x8000) == 0)
+				it = g_optiCaptureIgnoreUntilUp.erase(it);
+			else
+				++it;
+		}
+
+		const bool escDown = ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_ESCAPE);
+		const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_LBUTTON);
+		const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_RBUTTON);
+		if (escDown || lmbDown || rmbDown) {
+			CancelOptiKeyCapture();
+			if (escDown) {
+				g_optiSwallowEsc = true;
+				g_optiSwallowEscFresh = true;
+			}
+			if (lmbDown) {
+				g_optiSwallowMouseMask |= 1u;
+				g_optiSwallowMouseFresh = true;
+			}
+			if (rmbDown) {
+				g_optiSwallowMouseMask |= 2u;
+				g_optiSwallowMouseFresh = true;
+			}
+			Hotkeys::NotifyMenuTransition();
+			return;
+		}
+
+		const int hit = PollPressedVk();
+		if (hit == 0)
+			return;
+
+		if (!g_capturingKeybind.empty()) {
+			if (g_capturingKeybind == "ShortcutKey") {
+				ApplyOptiShortcutKey(hit, g_capturingDirectDisk);
+			} else {
+				OptiScalerIni::SetValue("Menu", g_capturingKeybind, hit < 0 ? "-1" : OptiScalerIni::FormatVkValue(hit));
+			}
+		} else if (g_fullEditorCapturingIdx >= 0) {
+			auto& entries = OptiScalerIni::Entries();
+			if (static_cast<std::size_t>(g_fullEditorCapturingIdx) < entries.size()) {
+				auto& e = entries[static_cast<std::size_t>(g_fullEditorCapturingIdx)];
+				if (e.sectionLower == "menu" && e.keyLower == "shortcutkey")
+					ApplyOptiShortcutKey(hit, false);
+				else
+					e.value = (hit < 0) ? "-1" : OptiScalerIni::FormatVkValue(hit);
+			}
+		}
+		CancelOptiKeyCapture();
+		Hotkeys::NotifyMenuTransition();
+	}
+
+	bool IsSwallowingMouse()
+	{
+		return g_optiSwallowMouseMask != 0;
+	}
+
+	bool IsSwallowingEscape()
+	{
+		return g_optiSwallowEsc;
+	}
+
 	bool IsOptiOwnMenuEnabled()
 	{
 		return CurrentOptiMenuVk() >= 0;
@@ -731,7 +1072,8 @@ namespace OptiScalerMenu
 		const bool ownMenuOn = IsOptiOwnMenuEnabled();
 		const int optiVk = CurrentOptiMenuVk();
 		const bool capturing = (g_capturingKeybind == "ShortcutKey" && g_capturingDirectDisk);
-		ProcessKeybindCapture();
+		PollCaptureForFrame(ImGui::GetFrameCount());
+		const bool swallowMouse = Hotkeys::IsSwallowingMouse() || IsSwallowingMouse();
 
 		ImGui::PushID("optiOwnMenuHkRow");
 		ImGui::TextUnformatted("OptiScaler's own menu:");
@@ -744,14 +1086,10 @@ namespace OptiScalerMenu
 		}
 		ImGui::SameLine();
 		if (ImGui::Button(capturing ? "Press key... (Esc)##optiHkCap" : "Rebind##optiHkReb")) {
-			if (capturing) {
-				g_capturingKeybind.clear();
-				g_capturingDirectDisk = false;
-			} else {
-				g_capturingKeybind = "ShortcutKey";
-				g_capturingDirectDisk = true;
-				g_hotkeyCollisionMsg.clear();
-			}
+			if (capturing)
+				CancelOptiKeyCapture();
+			else
+				BeginOptiKeyCapture("ShortcutKey", true, -1);
 		}
 		ImGui::EndDisabled();
 		if (OptiScalerIni::DiffersFromStartup("Menu", "ShortcutKey")) {
@@ -763,7 +1101,7 @@ namespace OptiScalerMenu
 			g_hotkeyCollisionMsg.clear();
 			g_hotkeyCollisionMs = 0;
 		}
-		if ((ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) &&
+		if (!swallowMouse && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) &&
 		    !g_hotkeyCollisionMsg.empty() && (nowMs - g_hotkeyCollisionMs) > 250) {
 			g_hotkeyCollisionMsg.clear();
 			g_hotkeyCollisionMs = 0;
@@ -777,30 +1115,35 @@ namespace OptiScalerMenu
 	void RenderBody(const StatusView& a_st, bool a_standaloneWindow, bool* a_requestClose)
 	{
 		auto& s = Config::Get();
+		const int frame = ImGui::GetFrameCount();
+		std::uint32_t uiMouseMask = 0;
+		if (ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+			uiMouseMask |= 1u;
+		if (ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+			uiMouseMask |= 2u;
+		const bool uiEscActive = ImGui::IsKeyDown(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+
+		PollCaptureForFrame(frame);
+		Hotkeys::PollCapture(frame, uiMouseMask, uiEscActive);
+
+		const bool swallowMouse = Hotkeys::IsSwallowingMouse() || IsSwallowingMouse();
+		if (swallowMouse)
+			ImGui::ClearActiveID();
+
 		const std::uint64_t nowMs = GetTickCount64();
-		if ((!g_capturingKeybind.empty() || g_fullEditorCapturingIdx >= 0) && g_lastDrawMs != 0 && (nowMs - g_lastDrawMs) > 350) {
-			g_capturingKeybind.clear();
-			g_capturingDirectDisk = false;
-			g_fullEditorCapturingIdx = -1;
-		}
-		g_lastDrawMs = nowMs;
 
 		// Auto-clear hotkey clash messages on timeout (4.5s) or next UI click/interaction.
 		if (!g_hotkeyCollisionMsg.empty() && g_hotkeyCollisionMs != 0 && (nowMs - g_hotkeyCollisionMs) >= kClashAutoClearMs) {
 			g_hotkeyCollisionMsg.clear();
 			g_hotkeyCollisionMs = 0;
 		}
-		if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+		if (!swallowMouse && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
 			if (!g_hotkeyCollisionMsg.empty() && (nowMs - g_hotkeyCollisionMs) > 250) {
 				g_hotkeyCollisionMsg.clear();
 				g_hotkeyCollisionMs = 0;
 			}
 			Hotkeys::ClearCaptureError();
 		}
-
-		ProcessKeybindCapture();
-		if (Hotkeys::IsCapturing())
-			Hotkeys::PollCapture();
 
 		// Scale from the actual ImGui draw viewport size (not full monitor height).
 		ImVec2 vpSize{ 1920.0f, 1080.0f };
@@ -811,13 +1154,32 @@ namespace OptiScalerMenu
 		} else if (a_st.dw > 0 && a_st.dh > 0) {
 			vpSize = ImVec2{ static_cast<float>(a_st.dw), static_cast<float>(a_st.dh) };
 		}
-		OptiThemeScope theme(vpSize.x, vpSize.y);
+
+		// For the standalone window, ScopedTheme was already applied before ImGui::Begin.
+		// For the SMF tab, apply ScopedTheme only around the OptiScaler content inside a themed canvas child.
+		std::optional<ScopedTheme> tabTheme;
+		std::optional<ScopedEndChild> tabChildGuard;
+		if (!a_standaloneWindow) {
+			tabTheme.emplace(vpSize.x, vpSize.y, false);
+			ImGui::PushStyleColor(ImGuiCol_ChildBg, g_activeWindowBg);
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 8.0f * g_uiScale, 6.0f * g_uiScale });
+			const bool childVisible = ImGui::BeginChild("##optiTabCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_AutoResizeY);
+			ImGui::PopStyleVar();
+			ImGui::PopStyleColor();
+			tabChildGuard.emplace();
+			if (!childVisible)
+				return;
+		}
+
+		ScopedFontScale fontScaleGuard(g_activeFontScale);
+		ScopedDisabled swallowGuard(a_standaloneWindow && swallowMouse);
 
 		if (!g_pendingInitialized && OptiScalerIni::IsLoaded())
 			SyncPendingFromIni();
 
-		// Standalone window keyboard close (Escape or Slop window hotkey when not capturing / typing).
-		if (a_standaloneWindow && a_requestClose && !IsCapturingKey() && !Hotkeys::IsCapturing() && !ImGui::IsAnyItemActive()) {
+		// Standalone window keyboard close (Escape when not capturing, not swallowing Escape from a cancel, and not typing).
+		if (a_standaloneWindow && a_requestClose && !IsCapturingKey() && !Hotkeys::IsCapturing() &&
+		    !Hotkeys::IsSwallowingEscape() && !IsSwallowingEscape() && !ImGui::IsAnyItemActive()) {
 			if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
 				*a_requestClose = true;
 			}
@@ -915,9 +1277,7 @@ namespace OptiScalerMenu
 					OptiScalerIni::Load();
 					SyncPendingFromIni();
 					g_externalConflict = false;
-					g_capturingKeybind.clear();
-					g_capturingDirectDisk = false;
-					g_fullEditorCapturingIdx = -1;
+					CancelOptiKeyCapture();
 					g_statusMsg = "Reloaded OptiScaler.ini from disk.";
 					g_statusIsErr = false;
 				}
@@ -949,15 +1309,10 @@ namespace OptiScalerMenu
 			ImGui::SameLine();
 			ImGui::BeginDisabled(!OptiScalerIni::IsLoaded() || !ownOn);
 			if (ImGui::Button(std::format("{}##optiMenuHk", optiKeyLabel).c_str())) {
-				if (capOpti) {
-					g_capturingKeybind.clear();
-					g_capturingDirectDisk = false;
-				} else {
-					g_capturingKeybind = "ShortcutKey";
-					g_capturingDirectDisk = true;
-					g_hotkeyCollisionMsg.clear();
-					g_hotkeyCollisionMs = 0;
-				}
+				if (capOpti)
+					CancelOptiKeyCapture();
+				else
+					BeginOptiKeyCapture("ShortcutKey", true, -1);
 			}
 			ImGui::EndDisabled();
 			ShowScaledTooltip("Single key for OptiScaler's own overlay ([Menu] ShortcutKey). Restart Skyrim to apply.");
@@ -1194,7 +1549,10 @@ namespace OptiScalerMenu
 						else if (srgb) csIdx = 2;
 						else if (nl) csIdx = 1;
 						static const char* const kCsLabels[] = { "Linear (Default)", "Non-Linear", "sRGB", "PQ" };
-						ImGui::SetNextItemWidth(150.0f * g_uiScale);
+						const ImGuiStyle* csStyle = ImGui::GetStyle();
+						const float csPadX = csStyle ? csStyle->FramePadding.x : (4.0f * g_uiScale);
+						const float minCsW = CalcTextW("Linear (Default)") + csPadX * 2.0f + ImGui::GetFrameHeight() + 4.0f;
+						ImGui::SetNextItemWidth(std::max(150.0f * g_uiScale, std::ceil(minCsW)));
 						if (ImGui::BeginCombo("Input Colour Space##optiFsrCs", kCsLabels[csIdx])) {
 							for (int i = 0; i < 4; ++i) {
 								if (ImGui::Selectable(kCsLabels[i], i == csIdx)) {
@@ -1643,7 +2001,8 @@ namespace OptiScalerMenu
 				                          ? (s.renderSmallerWithEnb.load() ? static_cast<int>(std::clamp(s.enbQuality.load(), 1u, 4u)) : 0)
 				                          : static_cast<int>(std::min<std::uint32_t>(s.quality.load(), 4u));
 				ImGui::BeginDisabled(ovAll);
-				ImGui::SetNextItemWidth(-120.0f * g_uiScale);
+				const float basePresetReserve = std::max(120.0f * g_uiScale, CalcTrailingReserve("Base preset", true, false));
+				ImGui::SetNextItemWidth(-basePresetReserve);
 				if (ImGui::BeginCombo("Base preset##optiBasePreset", kBasePresets[curPreset])) {
 					for (int i = 0; i < 5; ++i) {
 						if (ImGui::Selectable(kBasePresets[i], i == curPreset)) {
@@ -1694,12 +2053,21 @@ namespace OptiScalerMenu
 				if (ovAll) {
 					OptiSliderFloat("UpscaleRatio", "UpscaleRatioOverrideValue", "All Ratios", minR, maxR, 1.3f, "%.3f", 3);
 				} else if (ovPerQ) {
-					OptiSliderFloat("QualityOverrides", "QualityRatioDLAA", "DLAA", minR, maxR, 1.0f, "%.3f", 3);
-					OptiSliderFloat("QualityOverrides", "QualityRatioUltraQuality", "Ultra Quality", minR, maxR, 1.3f, "%.3f", 3);
-					OptiSliderFloat("QualityOverrides", "QualityRatioQuality", "Quality", minR, maxR, 1.5f, "%.3f", 3);
-					OptiSliderFloat("QualityOverrides", "QualityRatioBalanced", "Balanced", minR, maxR, 1.7f, "%.3f", 3);
-					OptiSliderFloat("QualityOverrides", "QualityRatioPerformance", "Performance", minR, maxR, 2.0f, "%.3f", 3);
-					OptiSliderFloat("QualityOverrides", "QualityRatioUltraPerformance", "Ultra Performance", minR, maxR, 3.0f, "%.3f", 3);
+					const float qReserve = std::max({
+						120.0f * g_uiScale,
+						CalcTrailingReserve("DLAA", false, true),
+						CalcTrailingReserve("Ultra Quality", false, true),
+						CalcTrailingReserve("Quality", false, true),
+						CalcTrailingReserve("Balanced", false, true),
+						CalcTrailingReserve("Performance", false, true),
+						CalcTrailingReserve("Ultra Performance", false, true)
+					});
+					OptiSliderFloat("QualityOverrides", "QualityRatioDLAA", "DLAA", minR, maxR, 1.0f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
+					OptiSliderFloat("QualityOverrides", "QualityRatioUltraQuality", "Ultra Quality", minR, maxR, 1.3f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
+					OptiSliderFloat("QualityOverrides", "QualityRatioQuality", "Quality", minR, maxR, 1.5f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
+					OptiSliderFloat("QualityOverrides", "QualityRatioBalanced", "Balanced", minR, maxR, 1.7f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
+					OptiSliderFloat("QualityOverrides", "QualityRatioPerformance", "Performance", minR, maxR, 2.0f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
+					OptiSliderFloat("QualityOverrides", "QualityRatioUltraPerformance", "Ultra Performance", minR, maxR, 3.0f, "%.3f", 3, nullptr, 0.0f, false, qReserve);
 				}
 
 				// Status line: Rendering now + ENB/non-ENB note + refused render-size reason (Part 1D)

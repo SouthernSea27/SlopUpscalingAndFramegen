@@ -9,8 +9,15 @@ namespace Hotkeys
 	namespace
 	{
 		constexpr std::uint32_t kMouseBase = 0x100;
+		constexpr std::uint32_t kMouseLeft = kMouseBase + 0;
+		constexpr std::uint32_t kMouseRight = kMouseBase + 1;
 		constexpr std::uint32_t kEscape = 0x01;
 		constexpr std::uint64_t kClashErrorTimeoutMs = 4500;
+
+		constexpr bool IsCancelMouseButton(std::uint32_t a_code)
+		{
+			return a_code == kMouseLeft || a_code == kMouseRight;
+		}
 
 		// Virtual keys polled for transition latching (re-trigger guard) and menu-open rebind capture.
 		// Uses left/right-specific modifiers instead of generic VK_SHIFT/CONTROL/MENU to avoid double hits.
@@ -128,11 +135,30 @@ namespace Hotkeys
 					_captureIgnoreUntilUp.insert(kEscape);
 			}
 
-			void PollCapture()
+			void PollCapture(int a_frameCount, std::uint32_t a_uiMouseMask, bool a_uiEscActive)
 			{
 				bool finished = false;
+				bool cancelled = false;
 				{
 					std::lock_guard lock(_mutex);
+					if (a_frameCount >= 0 && a_frameCount == _lastPollFrame)
+						return;
+					_lastPollFrame = a_frameCount;
+
+					if (!_swallowMouseFresh) {
+						if ((_swallowMouseMask & 1u) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !(a_uiMouseMask & 1u))
+							_swallowMouseMask &= ~1u;
+						if ((_swallowMouseMask & 2u) && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000) && !(a_uiMouseMask & 2u))
+							_swallowMouseMask &= ~2u;
+					}
+					_swallowMouseFresh = false;
+
+					if (!_swallowEscFresh) {
+						if (_swallowEsc && !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !a_uiEscActive)
+							_swallowEsc = false;
+					}
+					_swallowEscFresh = false;
+
 					if (!_target)
 						return;
 
@@ -152,52 +178,73 @@ namespace Hotkeys
 						_target = nullptr;
 						_captured.clear();
 						_captureIgnoreUntilUp.clear();
-						return;
-					}
-
-					const auto downNow = SnapshotPhysicallyDownCodes(true);
-					for (const auto code : downNow) {
-						if (_captureIgnoreUntilUp.contains(code))
-							continue;
-						if (_captured.empty()) {
-							_captured.push_back(code);
-						} else if (_captured.size() == 1 && _captured[0] != code && downNow.contains(_captured[0])) {
-							_captured.push_back(code);
-						}
-					}
-
-					if (_captured.empty())
-						return;
-
-					// Wait until all captured keys have been released before committing.
-					for (const auto c : _captured) {
-						if (downNow.contains(c))
-							return;
-					}
-
-					const std::uint32_t k1 = _captured[0];
-					const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
-					auto& s = Config::Get();
-					if (_target == &s.openOptiScalerWindow) {
-						const int optiVk = CurrentOptiMenuVk();
-						const Config::Hotkey candidate{ k1, k2 };
-						if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
-							_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
-								Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
-							_lastErrorMs = GetTickCount64();
+						_swallowEsc = true;
+						_swallowEscFresh = true;
+						cancelled = true;
+					} else {
+						// Left or right click cancels capture cleanly and keeps the old key.
+						const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseLeft);
+						const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseRight);
+						if (lmbDown || rmbDown) {
 							_target = nullptr;
 							_captured.clear();
 							_captureIgnoreUntilUp.clear();
-							return;
+							if (lmbDown)
+								_swallowMouseMask |= 1u;
+							if (rmbDown)
+								_swallowMouseMask |= 2u;
+							_swallowMouseFresh = true;
+							cancelled = true;
 						}
 					}
-					Config::WriteHotkey(*_target, k1, k2);
-					_target = nullptr;
-					_captured.clear();
-					_captureIgnoreUntilUp.clear();
-					finished = true;
+
+					if (!cancelled) {
+						const auto downNow = SnapshotPhysicallyDownCodes(true);
+						for (const auto code : downNow) {
+							if (_captureIgnoreUntilUp.contains(code) || IsCancelMouseButton(code))
+								continue;
+							if (_captured.empty()) {
+								_captured.push_back(code);
+							} else if (_captured.size() == 1 && _captured[0] != code && downNow.contains(_captured[0])) {
+								_captured.push_back(code);
+							}
+						}
+
+						if (_captured.empty())
+							return;
+
+						// Wait until all captured keys have been released before committing.
+						for (const auto c : _captured) {
+							if (downNow.contains(c))
+								return;
+						}
+
+						const std::uint32_t k1 = _captured[0];
+						const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
+						auto& s = Config::Get();
+						if (_target == &s.openOptiScalerWindow) {
+							const int optiVk = CurrentOptiMenuVk();
+							const Config::Hotkey candidate{ k1, k2 };
+							if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
+								_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
+									Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+								_lastErrorMs = GetTickCount64();
+								_target = nullptr;
+								_captured.clear();
+								_captureIgnoreUntilUp.clear();
+								return;
+							}
+						}
+						Config::WriteHotkey(*_target, k1, k2);
+						_target = nullptr;
+						_captured.clear();
+						_captureIgnoreUntilUp.clear();
+						finished = true;
+					}
 				}
-				if (finished) {
+				if (cancelled) {
+					NotifyTransition();
+				} else if (finished) {
 					Config::MarkDirty();
 					NotifyTransition();
 				}
@@ -207,6 +254,18 @@ namespace Hotkeys
 			{
 				std::lock_guard lock(_mutex);
 				return _target != nullptr;
+			}
+
+			bool IsSwallowingMouse()
+			{
+				std::lock_guard lock(_mutex);
+				return _swallowMouseMask != 0;
+			}
+
+			bool IsSwallowingEscape()
+			{
+				std::lock_guard lock(_mutex);
+				return _swallowEsc;
 			}
 
 			std::string LastCaptureError()
@@ -271,7 +330,7 @@ namespace Hotkeys
 					} else {
 						_suppressedUntilUp.erase(code);
 						_pressed.erase(code);
-						OnUp();
+						OnUp(code);
 					}
 				}
 				return RE::BSEventNotifyControl::kContinue;
@@ -327,19 +386,50 @@ namespace Hotkeys
 
 			void OnDown(std::uint32_t a_code)
 			{
+				bool handledCapture = false;
+				bool cancelled = false;
 				{
 					std::lock_guard lock(_mutex);
 					if (_target) {
-						if (a_code == kEscape) {  // cancel, binding unchanged
+						handledCapture = true;
+						for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
+							const bool stillDown = (*it == kEscape)
+								? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+								: IsCodePhysicallyDown(*it);
+							if (!stillDown)
+								it = _captureIgnoreUntilUp.erase(it);
+							else
+								++it;
+						}
+						if (_captureIgnoreUntilUp.contains(a_code)) {
+							// Held when BeginCapture started (e.g. the click that started capture).
+						} else if (a_code == kEscape || IsCancelMouseButton(a_code)) {  // cancel, binding unchanged
 							_target = nullptr;
 							_captured.clear();
+							_captureIgnoreUntilUp.clear();
+							if (a_code == kMouseLeft) {
+								_swallowMouseMask |= 1u;
+								_swallowMouseFresh = true;
+							} else if (a_code == kMouseRight) {
+								_swallowMouseMask |= 2u;
+								_swallowMouseFresh = true;
+							} else if (a_code == kEscape) {
+								_swallowEsc = true;
+								_swallowEscFresh = true;
+							}
+							cancelled = true;
 						} else if (_captured.empty()) {
 							_captured.push_back(a_code);
 						} else if (_captured.size() == 1 && _captured[0] != a_code && _pressed.contains(_captured[0])) {
 							_captured.push_back(a_code);
 						}
-						return;  // bindings never fire while capturing
 					}
+				}
+				if (cancelled) {
+					NotifyTransition();
+				}
+				if (handledCapture) {
+					return;  // bindings never fire while capturing
 				}
 
 				auto* ui = RE::UI::GetSingleton();
@@ -383,11 +473,12 @@ namespace Hotkeys
 				}
 			}
 
-			void OnUp()
+			void OnUp(std::uint32_t a_code)
 			{
 				bool finished = false;
 				{
 					std::lock_guard lock(_mutex);
+					_captureIgnoreUntilUp.erase(a_code);
 					if (!_target || _captured.empty()) {
 						return;
 					}
@@ -409,16 +500,19 @@ namespace Hotkeys
 							_lastErrorMs = GetTickCount64();
 							_target = nullptr;
 							_captured.clear();
+							_captureIgnoreUntilUp.clear();
 							return;
 						}
 					}
 					Config::WriteHotkey(*_target, k1, k2);
 					_target = nullptr;
 					_captured.clear();
+					_captureIgnoreUntilUp.clear();
 					finished = true;
 				}
 				if (finished) {
 					Config::MarkDirty();
+					NotifyTransition();
 				}
 			}
 
@@ -433,6 +527,11 @@ namespace Hotkeys
 			Config::Hotkey*                   _target{ nullptr };
 			std::vector<std::uint32_t>        _captured;
 			std::unordered_set<std::uint32_t> _captureIgnoreUntilUp;  // keys/buttons held when BeginCapture started
+			std::uint32_t                     _swallowMouseMask{ 0 }; // bit 0 = LMB, bit 1 = RMB
+			bool                              _swallowMouseFresh{ false };
+			bool                              _swallowEsc{ false };
+			bool                              _swallowEscFresh{ false };
+			int                               _lastPollFrame{ -1 };
 			std::string                       _lastError;
 			std::uint64_t                     _lastErrorMs{ 0 };
 		};
@@ -454,14 +553,24 @@ namespace Hotkeys
 		Sink::GetSingleton()->BeginCapture(a_target);
 	}
 
-	void PollCapture()
+	void PollCapture(int a_frameCount, std::uint32_t a_uiMouseMask, bool a_uiEscActive)
 	{
-		Sink::GetSingleton()->PollCapture();
+		Sink::GetSingleton()->PollCapture(a_frameCount, a_uiMouseMask, a_uiEscActive);
 	}
 
 	bool IsCapturing()
 	{
 		return Sink::GetSingleton()->IsCapturing();
+	}
+
+	bool IsSwallowingMouse()
+	{
+		return Sink::GetSingleton()->IsSwallowingMouse();
+	}
+
+	bool IsSwallowingEscape()
+	{
+		return Sink::GetSingleton()->IsSwallowingEscape();
 	}
 
 	std::string LastCaptureError()

@@ -292,6 +292,21 @@ namespace Menu
 			RestartTag(a_restart);
 		}
 
+		std::uint32_t UiMouseActiveMask()
+		{
+			std::uint32_t m = 0;
+			if (ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+				m |= 1u;
+			if (ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+				m |= 2u;
+			return m;
+		}
+
+		bool UiEscActive()
+		{
+			return ImGui::IsKeyDown(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+		}
+
 		void HotkeyRow(const char* a_label, Config::Hotkey& a_hotkey)
 		{
 			ImGui::PushID(a_label);
@@ -985,8 +1000,7 @@ namespace Menu
 			ImGui::Spacing();
 			ImGui::SeparatorText("Hotkeys");
 			if (Hotkeys::IsCapturing()) {
-				Hotkeys::PollCapture();
-				ImGui::TextColored(kYellow, "Press one or two keys... (Esc cancels)");
+				ImGui::TextColored(kYellow, "Press one or two keys... (Esc or click cancels)");
 			}
 			if (const auto err = Hotkeys::LastCaptureError(); !err.empty())
 				ImGui::TextColored(kRed, "%s", err.c_str());
@@ -1381,6 +1395,14 @@ namespace Menu
 			if (!st.optiScalerFromGameFolder)
 				EnsureOptiIniLoaded();
 
+			// Poll capture cancellation BEFORE drawing any window/widgets for this frame.
+			const int frame = ImGui::GetFrameCount();
+			OptiScalerMenu::PollCaptureForFrame(frame);
+			Hotkeys::PollCapture(frame, UiMouseActiveMask(), UiEscActive());
+			const bool swallowMouse = Hotkeys::IsSwallowingMouse() || OptiScalerMenu::IsSwallowingMouse();
+			if (swallowMouse)
+				ImGui::ClearActiveID();
+
 			// Handle toggle-close via Slop's window hotkey inside the window (in case SMF consumes
 			// input events before BSInputDeviceManager while an SMF window is open).
 			{
@@ -1409,12 +1431,14 @@ namespace Menu
 				vpSize = io->DisplaySize;
 			}
 
+			const auto layoutScale = OptiScalerMenu::ComputeLayoutScale(vpSize.x, vpSize.y);
+			const float capScale = std::max(1.0f, layoutScale.fontFactor);
 			const bool smallViewport = (vpSize.x < 1200.0f || vpSize.y < 700.0f);
 			const float maxW = std::max(320.0f, vpSize.x - 16.0f);
 			const float maxH = std::max(240.0f, vpSize.y - 16.0f);
 			const ImVec2 initSize = smallViewport
 				? ImVec2{ std::max(320.0f, vpSize.x - 24.0f), std::max(240.0f, vpSize.y - 24.0f) }
-				: ImVec2{ std::min(vpSize.x * 0.86f, 1120.0f), std::min(vpSize.y * 0.88f, 860.0f) };
+				: ImVec2{ std::min(vpSize.x * 0.86f, 1120.0f * capScale), std::min(vpSize.y * 0.88f, 860.0f * capScale) };
 			const ImVec2 center{ vpPos.x + vpSize.x * 0.5f, vpPos.y + vpSize.y * 0.5f };
 
 			const bool vpChanged = (std::fabs(vpSize.x - lastVpSize.x) > 1.0f || std::fabs(vpSize.y - lastVpSize.y) > 1.0f);
@@ -1426,7 +1450,7 @@ namespace Menu
 			ImGui::SetNextWindowPos(center, vpChanged ? ImGuiCond_Always : cond, ImVec2{ 0.5f, 0.5f });
 			ImGui::SetNextWindowSize(initSize, vpChanged ? ImGuiCond_Always : cond);
 
-			ScopedSlopDarkTheme theme;
+			OptiScalerMenu::ScopedTheme optiTheme(vpSize.x, vpSize.y, false);
 			bool open = true;
 			bool closeReq = false;
 			if (ImGui::Begin("OptiScaler settings (Slop Upscaling)###SlopOptiStandaloneWin", &open, ImGuiWindowFlags_NoCollapse)) {
@@ -1434,7 +1458,7 @@ namespace Menu
 			}
 			ImGui::End();
 
-			if (!open || closeReq) {
+			if ((!open && !swallowMouse) || closeReq) {
 				wasOpen = false;
 				optiWindow->IsOpen = false;
 				hotkeyWasDown = true;
@@ -1783,9 +1807,20 @@ namespace Menu
 			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
 				EnsureOptiIniLoaded();
+
+			// Poll capture cancellation BEFORE drawing any menu widgets for this frame.
+			const int frame = ImGui::GetFrameCount();
+			OptiScalerMenu::PollCaptureForFrame(frame);
+			Hotkeys::PollCapture(frame, UiMouseActiveMask(), UiEscActive());
+			const bool swallowMouse = Hotkeys::IsSwallowingMouse() || OptiScalerMenu::IsSwallowingMouse();
+			if (swallowMouse)
+				ImGui::ClearActiveID();
+
 			ScopedSlopDarkTheme theme;
 
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
+				if (swallowMouse)
+					ImGui::BeginDisabled(true);
 				RenderHeader(st);
 				ImGui::Spacing();
 
@@ -1812,6 +1847,8 @@ namespace Menu
 					}
 					ImGui::EndTabBar();
 				}
+				if (swallowMouse)
+					ImGui::EndDisabled();
 			}
 			ImGui::EndChild();
 		}
