@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,7 @@ namespace OptiScalerMenu
 		std::string g_statusMsg;
 		bool g_statusIsErr = false;
 		char g_fullEditorFilter[128]{};
+		std::mutex g_captureMutex;
 		int g_fullEditorCapturingIdx = -1;
 		std::string g_capturingKeybind;       // e.g. "ShortcutKey", "FpsShortcutKey", ...
 		bool g_capturingDirectDisk = false;   // true when capturing ShortcutKey from top strip / Overlay tab
@@ -58,7 +60,9 @@ namespace OptiScalerMenu
 		std::string g_hotkeyCollisionMsg;
 		std::uint64_t g_hotkeyCollisionMs = 0;
 		constexpr std::uint64_t kClashAutoClearMs = 4500;
-		std::uint64_t g_lastDrawMs = 0;
+		constexpr std::uint64_t kCaptureDrawTimeoutMs = 350;
+		std::uint64_t g_lastCaptureDrawMs = 0;
+		int g_lastCaptureFrame = -1;
 
 		// Pending-choice buffers (matching OptiScaler's Change Upscaler / Apply Change / Apply Limit buttons).
 		std::string g_pendingDx12Upscaler;
@@ -488,23 +492,74 @@ namespace OptiScalerMenu
 			return down;
 		}
 
-		void BeginOptiKeyCapture(std::string a_keybind, bool a_directDisk, int a_fullEditorIdx)
+		bool IsCapturingKeyLocked()
 		{
-			g_capturingKeybind = std::move(a_keybind);
-			g_capturingDirectDisk = a_directDisk;
-			g_fullEditorCapturingIdx = a_fullEditorIdx;
-			g_optiCaptureIgnoreUntilUp = SnapshotOptiCaptureDownVks();
-			g_hotkeyCollisionMsg.clear();
-			g_hotkeyCollisionMs = 0;
-			g_lastDrawMs = GetTickCount64();
+			return !g_capturingKeybind.empty() || g_fullEditorCapturingIdx >= 0;
 		}
 
-		void CancelOptiKeyCapture()
+		bool CancelOptiKeyCaptureLocked()
 		{
+			if (!IsCapturingKeyLocked())
+				return false;
 			g_capturingKeybind.clear();
 			g_capturingDirectDisk = false;
 			g_fullEditorCapturingIdx = -1;
 			g_optiCaptureIgnoreUntilUp.clear();
+			g_lastCaptureDrawMs = 0;
+			g_lastCaptureFrame = -1;
+			return true;
+		}
+
+		bool CancelIfMenuClosedOrTimedOutLocked(int a_frameCount, std::uint64_t a_nowMs)
+		{
+			if (!IsCapturingKeyLocked())
+				return false;
+			const bool optiOpen = Menu::IsOptiScalerWindowOpen();
+			const bool smfOpen = Menu::IsSmfMainMenuOpen();
+			if (!smfOpen && !optiOpen) {
+				return CancelOptiKeyCaptureLocked();
+			}
+			if (a_frameCount >= 0 && g_lastCaptureFrame >= 0 && (a_frameCount - g_lastCaptureFrame) >= 2) {
+				return CancelOptiKeyCaptureLocked();
+			}
+			if (!optiOpen && !Menu::HasExactSmfMenuState() &&
+			    g_lastCaptureDrawMs != 0 && (a_nowMs - g_lastCaptureDrawMs) > kCaptureDrawTimeoutMs) {
+				return CancelOptiKeyCaptureLocked();
+			}
+			return false;
+		}
+
+		void BeginOptiKeyCapture(std::string a_keybind, bool a_directDisk, int a_fullEditorIdx)
+		{
+			{
+				std::lock_guard lock(g_captureMutex);
+				g_capturingKeybind = std::move(a_keybind);
+				g_capturingDirectDisk = a_directDisk;
+				g_fullEditorCapturingIdx = a_fullEditorIdx;
+				g_optiCaptureIgnoreUntilUp = SnapshotOptiCaptureDownVks();
+				g_lastCaptureDrawMs = GetTickCount64();
+				g_lastCaptureFrame = ImGui::GetFrameCount();
+			}
+			g_hotkeyCollisionMsg.clear();
+			g_hotkeyCollisionMs = 0;
+		}
+
+		void CancelOptiKeyCapture()
+		{
+			std::lock_guard lock(g_captureMutex);
+			CancelOptiKeyCaptureLocked();
+		}
+
+		bool IsCapturingNamedKey(std::string_view a_iniKey, bool a_requireDirectDisk = false)
+		{
+			std::lock_guard lock(g_captureMutex);
+			return g_capturingKeybind == a_iniKey && (!a_requireDirectDisk || g_capturingDirectDisk);
+		}
+
+		bool IsCapturingFullEditorIdx(int a_idx)
+		{
+			std::lock_guard lock(g_captureMutex);
+			return g_fullEditorCapturingIdx == a_idx;
 		}
 
 		int PollPressedVk()
@@ -556,7 +611,7 @@ namespace OptiScalerMenu
 
 		void RenderKeybindRow(const char* a_label, const char* a_iniKey, int a_defaultVk, bool a_isMenuShortcut = false)
 		{
-			const bool capturing = (g_capturingKeybind == a_iniKey);
+			const bool capturing = IsCapturingNamedKey(a_iniKey);
 			const std::string raw = RawVal("Menu", a_iniKey);
 			const int curVk = OptiScalerIni::ParseVkValue(raw, a_defaultVk);
 			const std::string keyName = (curVk < 0) ? "Unbound" : OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(curVk));
@@ -605,7 +660,7 @@ namespace OptiScalerMenu
 			const float itemW = std::clamp(avail.x * 0.42f, 95.0f * g_uiScale, 165.0f * g_uiScale);
 
 			if (e.kind == OptiScalerIni::WidgetKind::kHotkey) {
-				const bool capturing = (g_fullEditorCapturingIdx == static_cast<int>(a_idx));
+				const bool capturing = IsCapturingFullEditorIdx(static_cast<int>(a_idx));
 				const std::string btnText = capturing ? "Key? (Esc)" : OptiScalerIni::VkDisplayName(e.value);
 				if (ImGui::Button(std::format("{}##fhk_{}", btnText, a_idx).c_str(), ImVec2{ 95.0f * g_uiScale, 0.0f })) {
 					if (capturing)
@@ -994,64 +1049,78 @@ namespace OptiScalerMenu
 		g_optiSwallowEscFresh = false;
 
 		const std::uint64_t nowMs = GetTickCount64();
-		if (IsCapturingKey() && g_lastDrawMs != 0 && (nowMs - g_lastDrawMs) > 350) {
-			CancelOptiKeyCapture();
+		bool notifyTransition = false;
+		int hit = 0;
+		std::string capturedKeybind;
+		bool capturedDirectDisk = false;
+		int capturedFullEditorIdx = -1;
+		{
+			std::lock_guard lock(g_captureMutex);
+			if (CancelIfMenuClosedOrTimedOutLocked(a_frameCount, nowMs)) {
+				notifyTransition = true;
+			} else if (IsCapturingKeyLocked()) {
+				g_lastCaptureDrawMs = nowMs;
+				if (a_frameCount >= 0)
+					g_lastCaptureFrame = a_frameCount;
+
+				for (auto it = g_optiCaptureIgnoreUntilUp.begin(); it != g_optiCaptureIgnoreUntilUp.end();) {
+					if ((GetAsyncKeyState(*it) & 0x8000) == 0)
+						it = g_optiCaptureIgnoreUntilUp.erase(it);
+					else
+						++it;
+				}
+
+				const bool escDown = ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_ESCAPE);
+				const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_LBUTTON);
+				const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_RBUTTON);
+				if (escDown || lmbDown || rmbDown) {
+					CancelOptiKeyCaptureLocked();
+					if (escDown) {
+						g_optiSwallowEsc = true;
+						g_optiSwallowEscFresh = true;
+					}
+					if (lmbDown) {
+						g_optiSwallowMouseMask |= 1u;
+						g_optiSwallowMouseFresh = true;
+					}
+					if (rmbDown) {
+						g_optiSwallowMouseMask |= 2u;
+						g_optiSwallowMouseFresh = true;
+					}
+					notifyTransition = true;
+				} else {
+					hit = PollPressedVk();
+					if (hit != 0) {
+						capturedKeybind = g_capturingKeybind;
+						capturedDirectDisk = g_capturingDirectDisk;
+						capturedFullEditorIdx = g_fullEditorCapturingIdx;
+						CancelOptiKeyCaptureLocked();
+						notifyTransition = true;
+					}
+				}
+			}
 		}
-		g_lastDrawMs = nowMs;
 
-		if (!IsCapturingKey())
-			return;
-
-		for (auto it = g_optiCaptureIgnoreUntilUp.begin(); it != g_optiCaptureIgnoreUntilUp.end();) {
-			if ((GetAsyncKeyState(*it) & 0x8000) == 0)
-				it = g_optiCaptureIgnoreUntilUp.erase(it);
-			else
-				++it;
+		if (hit != 0) {
+			if (!capturedKeybind.empty()) {
+				if (capturedKeybind == "ShortcutKey") {
+					ApplyOptiShortcutKey(hit, capturedDirectDisk);
+				} else {
+					OptiScalerIni::SetValue("Menu", capturedKeybind, hit < 0 ? "-1" : OptiScalerIni::FormatVkValue(hit));
+				}
+			} else if (capturedFullEditorIdx >= 0) {
+				auto& entries = OptiScalerIni::Entries();
+				if (static_cast<std::size_t>(capturedFullEditorIdx) < entries.size()) {
+					auto& e = entries[static_cast<std::size_t>(capturedFullEditorIdx)];
+					if (e.sectionLower == "menu" && e.keyLower == "shortcutkey")
+						ApplyOptiShortcutKey(hit, false);
+					else
+						e.value = (hit < 0) ? "-1" : OptiScalerIni::FormatVkValue(hit);
+				}
+			}
 		}
-
-		const bool escDown = ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_ESCAPE);
-		const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_LBUTTON);
-		const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !g_optiCaptureIgnoreUntilUp.contains(VK_RBUTTON);
-		if (escDown || lmbDown || rmbDown) {
-			CancelOptiKeyCapture();
-			if (escDown) {
-				g_optiSwallowEsc = true;
-				g_optiSwallowEscFresh = true;
-			}
-			if (lmbDown) {
-				g_optiSwallowMouseMask |= 1u;
-				g_optiSwallowMouseFresh = true;
-			}
-			if (rmbDown) {
-				g_optiSwallowMouseMask |= 2u;
-				g_optiSwallowMouseFresh = true;
-			}
+		if (notifyTransition)
 			Hotkeys::NotifyMenuTransition();
-			return;
-		}
-
-		const int hit = PollPressedVk();
-		if (hit == 0)
-			return;
-
-		if (!g_capturingKeybind.empty()) {
-			if (g_capturingKeybind == "ShortcutKey") {
-				ApplyOptiShortcutKey(hit, g_capturingDirectDisk);
-			} else {
-				OptiScalerIni::SetValue("Menu", g_capturingKeybind, hit < 0 ? "-1" : OptiScalerIni::FormatVkValue(hit));
-			}
-		} else if (g_fullEditorCapturingIdx >= 0) {
-			auto& entries = OptiScalerIni::Entries();
-			if (static_cast<std::size_t>(g_fullEditorCapturingIdx) < entries.size()) {
-				auto& e = entries[static_cast<std::size_t>(g_fullEditorCapturingIdx)];
-				if (e.sectionLower == "menu" && e.keyLower == "shortcutkey")
-					ApplyOptiShortcutKey(hit, false);
-				else
-					e.value = (hit < 0) ? "-1" : OptiScalerIni::FormatVkValue(hit);
-			}
-		}
-		CancelOptiKeyCapture();
-		Hotkeys::NotifyMenuTransition();
 	}
 
 	bool IsSwallowingMouse()
@@ -1078,15 +1147,36 @@ namespace OptiScalerMenu
 
 	bool IsCapturingKey()
 	{
-		return !g_capturingKeybind.empty() || g_fullEditorCapturingIdx >= 0;
+		bool cancelled = false;
+		bool active = false;
+		{
+			std::lock_guard lock(g_captureMutex);
+			if (CancelIfMenuClosedOrTimedOutLocked(-1, GetTickCount64()))
+				cancelled = true;
+			active = IsCapturingKeyLocked();
+		}
+		if (cancelled)
+			Hotkeys::NotifyMenuTransition();
+		return active;
+	}
+
+	void CancelCapture()
+	{
+		bool wasCapturing = false;
+		{
+			std::lock_guard lock(g_captureMutex);
+			wasCapturing = CancelOptiKeyCaptureLocked();
+		}
+		if (wasCapturing)
+			Hotkeys::NotifyMenuTransition();
 	}
 
 	void RenderOptiMenuHotkeyRow()
 	{
 		const bool ownMenuOn = IsOptiOwnMenuEnabled();
 		const int optiVk = CurrentOptiMenuVk();
-		const bool capturing = (g_capturingKeybind == "ShortcutKey" && g_capturingDirectDisk);
 		PollCaptureForFrame(ImGui::GetFrameCount());
+		const bool capturing = IsCapturingNamedKey("ShortcutKey", true);
 		const bool swallowMouse = Hotkeys::IsSwallowingMouse() || IsSwallowingMouse();
 
 		ImGui::PushID("optiOwnMenuHkRow");

@@ -68,6 +68,9 @@ namespace OptiScalerMenu
 	// True while any OptiScaler keybind button is actively capturing a key press.
 	bool IsCapturingKey();
 
+	// Cancel any active OptiScaler keybind capture (safe to call from main or render thread).
+	void CancelCapture();
+
 	// Helper for Overlay & Hotkeys tab: renders OptiScaler's own menu hotkey row (synced with [Menu] ShortcutKey).
 	void RenderOptiMenuHotkeyRow();
 

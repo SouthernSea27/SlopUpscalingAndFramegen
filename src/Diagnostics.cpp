@@ -152,6 +152,7 @@ namespace Diagnostics
 
 	void OnRealFrame(bool a_generating, std::uint32_t a_generatedPerReal, std::uint64_t a_presentCount)
 	{
+		Menu::OnPresentFrame();
 		if (!qpf.QuadPart)
 			QueryPerformanceFrequency(&qpf);
 		const auto now = Now();

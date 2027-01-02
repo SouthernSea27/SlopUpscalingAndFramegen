@@ -40,12 +40,47 @@ namespace Menu
 		std::optional<TabId> pendingTab;
 		std::atomic<bool> smfHudActive{ false };
 		std::atomic<std::uint64_t> lastSmfMainMenuMs{ 0 };
-		std::atomic<std::uint64_t> smfHudFrame{ 0 };
-		std::atomic<std::uint64_t> lastSmfMainMenuHudFrame{ 0 };
-		std::atomic<std::uint64_t> lastSettingsHudFrame{ 0 };
+		std::atomic<int> lastHudImGuiFrame{ -1 };
+		std::atomic<int> lastSmfMainMenuImGuiFrame{ -1 };
+		std::atomic<int> lastSettingsImGuiFrame{ -1 };
+		std::atomic<bool> hudRunsBeforeMain{ false };
+		std::atomic<std::uint64_t> presentFrame{ 0 };
+		std::atomic<std::uint64_t> lastSmfMainMenuPresentFrame{ 0 };
+		std::atomic<std::uint64_t> lastSettingsPresentFrame{ 0 };
+		std::atomic<bool> smfOpenFromPresent{ false };
 		SKSEMenuFramework::Model::WindowInterface* smfMainWindow = nullptr;
 		SKSEMenuFramework::Model::HudElement* hudElement = nullptr;
 		SKSEMenuFramework::Model::WindowInterface* optiWindow = nullptr;
+
+		void CancelAllCaptures()
+		{
+			Hotkeys::CancelCapture();
+			OptiScalerMenu::CancelCapture();
+		}
+
+		void MarkSmfMainMenuRendered(bool a_isSettings)
+		{
+			lastSmfMainMenuMs.store(GetTickCount64(), std::memory_order_release);
+			const int curImGuiFrame = ImGui::GetFrameCount();
+			if (smfHudActive.load(std::memory_order_acquire)) {
+				if (lastHudImGuiFrame.load(std::memory_order_acquire) == curImGuiFrame)
+					hudRunsBeforeMain.store(true, std::memory_order_release);
+			}
+			const int prevImGuiFrame = lastSmfMainMenuImGuiFrame.exchange(curImGuiFrame, std::memory_order_acq_rel);
+			if (a_isSettings)
+				lastSettingsImGuiFrame.store(curImGuiFrame, std::memory_order_release);
+
+			const std::uint64_t curPresent = presentFrame.load(std::memory_order_acquire);
+			if (curPresent > 0) {
+				lastSmfMainMenuPresentFrame.store(curPresent, std::memory_order_release);
+				if (a_isSettings)
+					lastSettingsPresentFrame.store(curPresent, std::memory_order_release);
+				smfOpenFromPresent.store(true, std::memory_order_release);
+			}
+
+			if (a_isSettings && (prevImGuiFrame < 0 || (curImGuiFrame - prevImGuiFrame) >= 2))
+				Hotkeys::NotifyMenuTransition();
+		}
 
 		struct ScopedSlopDarkTheme
 		{
@@ -1387,7 +1422,7 @@ namespace Menu
 					wasOpen = false;
 					hotkeyWasDown = true;
 					if (!IsSmfMainMenuOpen())
-						Hotkeys::CancelCapture();
+						CancelAllCaptures();
 					Hotkeys::NotifyMenuTransition();
 				}
 				return;
@@ -1475,7 +1510,7 @@ namespace Menu
 				optiWindow->IsOpen = false;
 				hotkeyWasDown = true;
 				if (!IsSmfMainMenuOpen())
-					Hotkeys::CancelCapture();
+					CancelAllCaptures();
 				Hotkeys::NotifyMenuTransition();
 			}
 		}
@@ -1494,11 +1529,9 @@ namespace Menu
 
 		void __stdcall RenderGuide()
 		{
-			lastSmfMainMenuMs.store(GetTickCount64(), std::memory_order_release);
-			if (smfHudActive.load(std::memory_order_acquire))
-				lastSmfMainMenuHudFrame.store(smfHudFrame.load(std::memory_order_acquire), std::memory_order_release);
+			MarkSmfMainMenuRendered(false);
 			if (!IsOptiScalerWindowOpen())
-				Hotkeys::CancelCapture();
+				CancelAllCaptures();
 			ScopedSlopDarkTheme theme;
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
 				ImGui::TextWrapped("Plain-English guide to every option in Slop Upscaling and Framegen. "
@@ -1586,15 +1619,18 @@ namespace Menu
 		// ---- SKSE Menu Framework HUD Overlay Widget -------------------------------------------
 		void __stdcall RenderOverlayHud()
 		{
-			const std::uint64_t curHudFrame = smfHudFrame.fetch_add(1, std::memory_order_acq_rel) + 1;
-			if (!IsOptiScalerWindowOpen() && Hotkeys::IsCapturing()) {
-				if (!IsSmfMainMenuOpen()) {
-					Hotkeys::CancelCapture();
-				} else {
-					const std::uint64_t lastSettings = lastSettingsHudFrame.load(std::memory_order_acquire);
-					if (lastSettings != 0 && curHudFrame > lastSettings && (curHudFrame - lastSettings) >= 2) {
-						Hotkeys::CancelCapture();
-					}
+			const int curImGuiFrame = ImGui::GetFrameCount();
+			// Query capture state before advancing lastHudImGuiFrame so HUD-before-Settings
+			// frame ordering does not falsely look closed while Settings is about to render.
+			const bool anyCapturing = !IsOptiScalerWindowOpen() && (Hotkeys::IsCapturing() || OptiScalerMenu::IsCapturingKey());
+			lastHudImGuiFrame.store(curImGuiFrame, std::memory_order_release);
+			if (anyCapturing) {
+				const int lastSettings = lastSettingsImGuiFrame.load(std::memory_order_acquire);
+				const int staleGap = hudRunsBeforeMain.load(std::memory_order_acquire) ? 2 : 1;
+				if (smfMainWindow && !smfMainWindow->IsOpen.load()) {
+					CancelAllCaptures();
+				} else if (lastSettings >= 0 && curImGuiFrame > lastSettings && (curImGuiFrame - lastSettings) >= staleGap) {
+					CancelAllCaptures();
 				}
 			}
 
@@ -1809,11 +1845,9 @@ namespace Menu
 
 		void __stdcall RenderLog()
 		{
-			lastSmfMainMenuMs.store(GetTickCount64(), std::memory_order_release);
-			if (smfHudActive.load(std::memory_order_acquire))
-				lastSmfMainMenuHudFrame.store(smfHudFrame.load(std::memory_order_acquire), std::memory_order_release);
+			MarkSmfMainMenuRendered(false);
 			if (!IsOptiScalerWindowOpen())
-				Hotkeys::CancelCapture();
+				CancelAllCaptures();
 			ScopedSlopDarkTheme theme;
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
 				ImGui::SeparatorText("Recent log (newest last)");
@@ -1833,17 +1867,7 @@ namespace Menu
 
 		void __stdcall RenderSettings()
 		{
-			const std::uint64_t nowMs = GetTickCount64();
-			const std::uint64_t prevMs = lastSmfMainMenuMs.exchange(nowMs, std::memory_order_acq_rel);
-			if (smfHudActive.load(std::memory_order_acquire)) {
-				const std::uint64_t curHudFrame = smfHudFrame.load(std::memory_order_acquire);
-				const std::uint64_t prevFrame = lastSmfMainMenuHudFrame.exchange(curHudFrame, std::memory_order_acq_rel);
-				lastSettingsHudFrame.store(curHudFrame, std::memory_order_release);
-				if (prevFrame == 0 || (curHudFrame > prevFrame && (curHudFrame - prevFrame) >= 2))
-					Hotkeys::NotifyMenuTransition();
-			} else if (prevMs == 0 || (nowMs - prevMs) >= 250) {
-				Hotkeys::NotifyMenuTransition();
-			}
+			MarkSmfMainMenuRendered(true);
 			const auto st = CopyStatus();
 			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
@@ -1907,7 +1931,7 @@ namespace Menu
 		const bool nextOpen = !optiWindow->IsOpen.load();
 		optiWindow->IsOpen = nextOpen;
 		if (!nextOpen && !IsSmfMainMenuOpen())
-			Hotkeys::CancelCapture();
+			CancelAllCaptures();
 		Hotkeys::NotifyMenuTransition();
 	}
 
@@ -1929,19 +1953,35 @@ namespace Menu
 		if (smfMainWindow)
 			return smfMainWindow->IsOpen.load();
 		if (smfHudActive.load(std::memory_order_acquire)) {
-			const auto lastFrame = lastSmfMainMenuHudFrame.load(std::memory_order_acquire);
-			if (lastFrame == 0)
+			const int lastMenu = lastSmfMainMenuImGuiFrame.load(std::memory_order_acquire);
+			if (lastMenu < 0)
 				return false;
-			const auto curFrame = smfHudFrame.load(std::memory_order_acquire);
-			return curFrame >= lastFrame && (curFrame - lastFrame) < 2;
+			const int curHud = lastHudImGuiFrame.load(std::memory_order_acquire);
+			return lastMenu >= curHud;
 		}
+		if (presentFrame.load(std::memory_order_acquire) > 0)
+			return smfOpenFromPresent.load(std::memory_order_acquire);
 		const auto last = lastSmfMainMenuMs.load(std::memory_order_acquire);
 		return last != 0 && (GetTickCount64() - last) < 250;
 	}
 
 	bool HasExactSmfMenuState()
 	{
-		return smfMainWindow != nullptr || smfHudActive.load(std::memory_order_acquire);
+		return smfMainWindow != nullptr || smfHudActive.load(std::memory_order_acquire) ||
+		       presentFrame.load(std::memory_order_acquire) > 0;
+	}
+
+	void OnPresentFrame()
+	{
+		const std::uint64_t cur = presentFrame.fetch_add(1, std::memory_order_acq_rel);
+		if (cur == 0)
+			return;
+		const bool menuRendered = (lastSmfMainMenuPresentFrame.load(std::memory_order_acquire) == cur);
+		smfOpenFromPresent.store(menuRendered, std::memory_order_release);
+		const bool settingsRendered = (lastSettingsPresentFrame.load(std::memory_order_acquire) == cur);
+		if (!settingsRendered && !IsOptiScalerWindowOpen() && (Hotkeys::IsCapturing() || OptiScalerMenu::IsCapturingKey())) {
+			CancelAllCaptures();
+		}
 	}
 
 	void Register()
