@@ -1453,7 +1453,7 @@ namespace Menu
 				lastFontFactor = layoutScale.fontFactor;
 
 			ImGui::SetNextWindowSizeConstraints(ImVec2{ std::min(320.0f, maxW), std::min(240.0f, maxH) }, ImVec2{ maxW, maxH });
-			ImGui::SetNextWindowPos(center, vpChanged ? ImGuiCond_Always : cond, ImVec2{ 0.5f, 0.5f });
+			ImGui::SetNextWindowPos(center, (vpChanged || scaleChanged) ? ImGuiCond_Always : cond, ImVec2{ 0.5f, 0.5f });
 			ImGui::SetNextWindowSize(initSize, (vpChanged || scaleChanged) ? ImGuiCond_Always : cond);
 
 			OptiScalerMenu::ScopedTheme optiTheme(vpSize.x, vpSize.y, false);

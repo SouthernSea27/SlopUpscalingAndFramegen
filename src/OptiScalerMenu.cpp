@@ -30,6 +30,7 @@ namespace OptiScalerMenu
 		constexpr ImVec4 kLightRed{ 0.72f, 0.10f, 0.10f, 1.0f };
 		constexpr ImVec4 kLightGreen{ 0.08f, 0.46f, 0.14f, 1.0f };
 		constexpr ImVec4 kLightYellow{ 0.62f, 0.40f, 0.00f, 1.0f };
+		constexpr ImVec4 kLightGrey{ 0.25f, 0.28f, 0.33f, 1.0f };
 		constexpr ImVec4 kBlue{ 0.45f, 0.78f, 1.0f, 1.0f };
 		constexpr ImVec4 kGrey{ 0.65f, 0.65f, 0.65f, 1.0f };
 
@@ -38,6 +39,7 @@ namespace OptiScalerMenu
 		ImVec4 StatusRed() { return g_activeLightTheme ? kLightRed : kRed; }
 		ImVec4 StatusGreen() { return g_activeLightTheme ? kLightGreen : kGreen; }
 		ImVec4 StatusYellow() { return g_activeLightTheme ? kLightYellow : kYellow; }
+		ImVec4 StatusGrey() { return g_activeLightTheme ? kLightGrey : kGrey; }
 
 		// Shared UI state (shared between the SMF OptiScaler tab and the standalone Insert window).
 		bool g_externalConflict = false;
@@ -1092,7 +1094,7 @@ namespace OptiScalerMenu
 		ImGui::SameLine();
 		ImGui::BeginDisabled(!ownMenuOn);
 		if (!ownMenuOn) {
-			ImGui::TextColored(kGrey, "Off");
+			ImGui::TextColored(StatusGrey(), "Off");
 		} else {
 			ImGui::TextColored(kGreen, "%s", OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)).c_str());
 		}
@@ -1234,7 +1236,7 @@ namespace OptiScalerMenu
 
 			const bool toggledRestart = (s.optiScaler.load() != Config::Startup().optiScaler);
 			std::string statusText;
-			ImVec4 statusColor = kGrey;
+			ImVec4 statusColor = StatusGrey();
 			if (toggledRestart) {
 				const char* nowWho = a_st.optiScalerLoaded ? "OptiScaler" : "Slop";
 				const char* nextWho = s.optiScaler.load() ? "OptiScaler" : "Slop";
@@ -1251,7 +1253,7 @@ namespace OptiScalerMenu
 				statusColor = StatusYellow();
 			} else {
 				statusText = std::format("Slop is in charge ({})", a_st.optiScalerStatus);
-				statusColor = kGrey;
+				statusColor = StatusGrey();
 			}
 			SameLineIfFits(CalcTextW(statusText.c_str()) + 4.0f * g_uiScale, 12.0f * g_uiScale);
 			ImGui::TextColored(statusColor, "%s", statusText.c_str());
@@ -1400,7 +1402,7 @@ namespace OptiScalerMenu
 		// If INI not found, show the not-found screen and stop.
 		if (!OptiScalerIni::IsLoaded()) {
 			ImGui::Separator();
-			ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
+			ImGui::TextColored(StatusGrey(), "INI: %s", OptiScalerIni::ResolvedPath().c_str());
 			ImGui::TextColored(StatusYellow(), "%s", OptiScalerIni::LastError().c_str());
 			ImGui::TextWrapped("Place OptiScaler files in Data\\OptiScaler\\ (rename OptiScaler.dll to OptiScaler.asi) and click Reload.");
 			if (ImGui::Button("Reload OptiScaler.ini")) {
@@ -1839,7 +1841,7 @@ namespace OptiScalerMenu
 				ImGui::SeparatorText("Frame Generation (FSR-FG Inputs)");
 				ImGui::TextUnformatted("Current FSR-FG state:");
 				ImGui::SameLine();
-				ImGui::TextColored(a_st.optiScalerFeedFsrFg ? StatusGreen() : kGrey, a_st.optiScalerFeedFsrFg ? "ON" : "OFF");
+				ImGui::TextColored(a_st.optiScalerFeedFsrFg ? StatusGreen() : StatusGrey(), a_st.optiScalerFeedFsrFg ? "ON" : "OFF");
 				OptiCheckbox("FSRFGInputs", "SkipConfigForHudless", "Skip Config for HUDless", false);
 				ImGui::SameLine(0.0f, 10.0f * g_uiScale);
 				OptiCheckbox("FSRFGInputs", "SkipDispatchForHudless", "Skip Dispatch for HUDless", false);

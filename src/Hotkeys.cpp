@@ -142,13 +142,7 @@ namespace Hotkeys
 				bool wasCapturing = false;
 				{
 					std::lock_guard lock(_mutex);
-					if (_target) {
-						_target = nullptr;
-						_captured.clear();
-						_captureIgnoreUntilUp.clear();
-						_lastCaptureDrawMs = 0;
-						wasCapturing = true;
-					}
+					wasCapturing = CancelCaptureLocked();
 				}
 				if (wasCapturing)
 					NotifyTransition();
@@ -325,8 +319,18 @@ namespace Hotkeys
 			{
 				SyncMenuTransitions();
 				{
-					std::lock_guard lock(_mutex);
-					CancelIfDrawTimedOutLocked(GetTickCount64());
+					bool cancelled = false;
+					{
+						std::lock_guard lock(_mutex);
+						if (CancelIfDrawTimedOutLocked(GetTickCount64())) {
+							cancelled = true;
+						} else if (_target && !Menu::IsSmfMainMenuOpen() && !Menu::IsOptiScalerWindowOpen()) {
+							cancelled = CancelCaptureLocked();
+						}
+					}
+					if (cancelled) {
+						NotifyTransition();
+					}
 				}
 				if (!a_event) {
 					return RE::BSEventNotifyControl::kContinue;
@@ -426,38 +430,39 @@ namespace Hotkeys
 				{
 					std::lock_guard lock(_mutex);
 					if (_target) {
-						handledCapture = true;
-						for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
-							const bool stillDown = (*it == kEscape)
-								? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
-								: IsCodePhysicallyDown(*it);
-							if (!stillDown)
-								it = _captureIgnoreUntilUp.erase(it);
-							else
-								++it;
-						}
-						if (_captureIgnoreUntilUp.contains(a_code)) {
-							// Held when BeginCapture started (e.g. the click that started capture).
-						} else if (a_code == kEscape || IsCancelMouseButton(a_code)) {  // cancel, binding unchanged
-							_target = nullptr;
-							_captured.clear();
-							_captureIgnoreUntilUp.clear();
-							_lastCaptureDrawMs = 0;
-							if (a_code == kMouseLeft) {
-								_swallowMouseMask |= 1u;
-								_swallowMouseFresh = true;
-							} else if (a_code == kMouseRight) {
-								_swallowMouseMask |= 2u;
-								_swallowMouseFresh = true;
-							} else if (a_code == kEscape) {
-								_swallowEsc = true;
-								_swallowEscFresh = true;
+						if (!Menu::IsSmfMainMenuOpen() && !Menu::IsOptiScalerWindowOpen()) {
+							cancelled = CancelCaptureLocked();
+						} else {
+							handledCapture = true;
+							for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
+								const bool stillDown = (*it == kEscape)
+									? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+									: IsCodePhysicallyDown(*it);
+								if (!stillDown)
+									it = _captureIgnoreUntilUp.erase(it);
+								else
+									++it;
 							}
-							cancelled = true;
-						} else if (_captured.empty()) {
-							_captured.push_back(a_code);
-						} else if (_captured.size() == 1 && _captured[0] != a_code && _pressed.contains(_captured[0])) {
-							_captured.push_back(a_code);
+							if (_captureIgnoreUntilUp.contains(a_code)) {
+								// Held when BeginCapture started (e.g. the click that started capture).
+							} else if (a_code == kEscape || IsCancelMouseButton(a_code)) {  // cancel, binding unchanged
+								CancelCaptureLocked();
+								if (a_code == kMouseLeft) {
+									_swallowMouseMask |= 1u;
+									_swallowMouseFresh = true;
+								} else if (a_code == kMouseRight) {
+									_swallowMouseMask |= 2u;
+									_swallowMouseFresh = true;
+								} else if (a_code == kEscape) {
+									_swallowEsc = true;
+									_swallowEscFresh = true;
+								}
+								cancelled = true;
+							} else if (_captured.empty()) {
+								_captured.push_back(a_code);
+							} else if (_captured.size() == 1 && _captured[0] != a_code && _pressed.contains(_captured[0])) {
+								_captured.push_back(a_code);
+							}
 						}
 					}
 				}
@@ -512,43 +517,48 @@ namespace Hotkeys
 			void OnUp(std::uint32_t a_code)
 			{
 				bool finished = false;
+				bool cancelled = false;
 				{
 					std::lock_guard lock(_mutex);
 					_captureIgnoreUntilUp.erase(a_code);
-					if (!_target || _captured.empty()) {
+					if (!_target) {
 						return;
 					}
-					// Capture ends once every captured key has been released.
-					for (auto c : _captured) {
-						if (_pressed.contains(c)) {
-							return;
+					if (!Menu::IsSmfMainMenuOpen() && !Menu::IsOptiScalerWindowOpen()) {
+						cancelled = CancelCaptureLocked();
+					} else if (!_captured.empty()) {
+						// Capture ends once every captured key has been released.
+						bool anyStillPressed = false;
+						for (auto c : _captured) {
+							if (_pressed.contains(c)) {
+								anyStillPressed = true;
+								break;
+							}
+						}
+						if (!anyStillPressed) {
+							const std::uint32_t k1 = _captured[0];
+							const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
+							auto& s = Config::Get();
+							if (_target == &s.openOptiScalerWindow) {
+								const int optiVk = CurrentOptiMenuVk();
+								const Config::Hotkey candidate{ k1, k2 };
+								if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
+									_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
+										Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
+									_lastErrorMs = GetTickCount64();
+									CancelCaptureLocked();
+									return;
+								}
+							}
+							Config::WriteHotkey(*_target, k1, k2);
+							CancelCaptureLocked();
+							finished = true;
 						}
 					}
-					const std::uint32_t k1 = _captured[0];
-					const std::uint32_t k2 = _captured.size() > 1 ? _captured[1] : 0;
-					auto& s = Config::Get();
-					if (_target == &s.openOptiScalerWindow) {
-						const int optiVk = CurrentOptiMenuVk();
-						const Config::Hotkey candidate{ k1, k2 };
-						if (optiVk > 0 && Config::HotkeyContainsVk(candidate, optiVk)) {
-							_lastError = std::format("Cannot use {} - OptiScaler's own menu already uses {}.",
-								Config::HotkeyName(candidate), OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk)));
-							_lastErrorMs = GetTickCount64();
-							_target = nullptr;
-							_captured.clear();
-							_captureIgnoreUntilUp.clear();
-							_lastCaptureDrawMs = 0;
-							return;
-						}
-					}
-					Config::WriteHotkey(*_target, k1, k2);
-					_target = nullptr;
-					_captured.clear();
-					_captureIgnoreUntilUp.clear();
-					_lastCaptureDrawMs = 0;
-					finished = true;
 				}
-				if (finished) {
+				if (cancelled) {
+					NotifyTransition();
+				} else if (finished) {
 					Config::MarkDirty();
 					NotifyTransition();
 				}
@@ -561,14 +571,21 @@ namespace Hotkeys
 			std::uint64_t                     _seenTransitionEpoch{ 0 };
 			std::atomic<std::uint64_t>        _transitionEpoch{ 0 };
 
+			bool CancelCaptureLocked()
+			{
+				if (!_target)
+					return false;
+				_target = nullptr;
+				_captured.clear();
+				_captureIgnoreUntilUp.clear();
+				_lastCaptureDrawMs = 0;
+				return true;
+			}
+
 			bool CancelIfDrawTimedOutLocked(std::uint64_t a_nowMs)
 			{
 				if (_target && _lastCaptureDrawMs != 0 && (a_nowMs - _lastCaptureDrawMs) > kCaptureDrawTimeoutMs) {
-					_target = nullptr;
-					_captured.clear();
-					_captureIgnoreUntilUp.clear();
-					_lastCaptureDrawMs = 0;
-					return true;
+					return CancelCaptureLocked();
 				}
 				return false;
 			}
