@@ -5,6 +5,7 @@
 #include "OptiScalerBridge.h"
 #include "OptiScalerIni.h"
 #include "OptiScalerMenu.h"
+#include "SmfPresentState.h"
 
 #include "SKSEMenuFramework.h"
 
@@ -44,10 +45,7 @@ namespace Menu
 		std::atomic<int> lastSmfMainMenuImGuiFrame{ -1 };
 		std::atomic<int> lastSettingsImGuiFrame{ -1 };
 		std::atomic<bool> hudRunsBeforeMain{ false };
-		std::atomic<std::uint64_t> presentFrame{ 0 };
-		std::atomic<std::uint64_t> lastSmfMainMenuPresentFrame{ 0 };
-		std::atomic<std::uint64_t> lastSettingsPresentFrame{ 0 };
-		std::atomic<bool> smfOpenFromPresent{ false };
+		SmfPresentState smfPresent;
 		SKSEMenuFramework::Model::WindowInterface* smfMainWindow = nullptr;
 		SKSEMenuFramework::Model::HudElement* hudElement = nullptr;
 		SKSEMenuFramework::Model::WindowInterface* optiWindow = nullptr;
@@ -70,13 +68,8 @@ namespace Menu
 			if (a_isSettings)
 				lastSettingsImGuiFrame.store(curImGuiFrame, std::memory_order_release);
 
-			const std::uint64_t curPresent = presentFrame.load(std::memory_order_acquire);
-			if (curPresent > 0) {
-				lastSmfMainMenuPresentFrame.store(curPresent, std::memory_order_release);
-				if (a_isSettings)
-					lastSettingsPresentFrame.store(curPresent, std::memory_order_release);
-				smfOpenFromPresent.store(true, std::memory_order_release);
-			}
+			if (smfMainWindow == nullptr && !smfHudActive.load(std::memory_order_acquire))
+				smfPresent.OnMenuRendered(a_isSettings);
 
 			if (a_isSettings && (prevImGuiFrame < 0 || (curImGuiFrame - prevImGuiFrame) >= 2))
 				Hotkeys::NotifyMenuTransition();
@@ -1959,8 +1952,8 @@ namespace Menu
 			const int curHud = lastHudImGuiFrame.load(std::memory_order_acquire);
 			return lastMenu >= curHud;
 		}
-		if (presentFrame.load(std::memory_order_acquire) > 0)
-			return smfOpenFromPresent.load(std::memory_order_acquire);
+		if (smfPresent.HasPresentFrames())
+			return smfPresent.IsMenuOpen();
 		const auto last = lastSmfMainMenuMs.load(std::memory_order_acquire);
 		return last != 0 && (GetTickCount64() - last) < 250;
 	}
@@ -1968,18 +1961,18 @@ namespace Menu
 	bool HasExactSmfMenuState()
 	{
 		return smfMainWindow != nullptr || smfHudActive.load(std::memory_order_acquire) ||
-		       presentFrame.load(std::memory_order_acquire) > 0;
+		       smfPresent.HasPresentFrames();
 	}
 
 	void OnPresentFrame()
 	{
-		const std::uint64_t cur = presentFrame.fetch_add(1, std::memory_order_acq_rel);
-		if (cur == 0)
+		const bool hasSmfOpenFlag = (smfMainWindow != nullptr);
+		const bool hasSmfHud = smfHudActive.load(std::memory_order_acquire);
+		if (hasSmfOpenFlag || hasSmfHud)
 			return;
-		const bool menuRendered = (lastSmfMainMenuPresentFrame.load(std::memory_order_acquire) == cur);
-		smfOpenFromPresent.store(menuRendered, std::memory_order_release);
-		const bool settingsRendered = (lastSettingsPresentFrame.load(std::memory_order_acquire) == cur);
-		if (!settingsRendered && !IsOptiScalerWindowOpen() && (Hotkeys::IsCapturing() || OptiScalerMenu::IsCapturingKey())) {
+		const bool settingsCaptureActive =
+			!IsOptiScalerWindowOpen() && (Hotkeys::IsCapturing() || OptiScalerMenu::IsCapturingKey());
+		if (smfPresent.OnPresentFrame(false, false, settingsCaptureActive)) {
 			CancelAllCaptures();
 		}
 	}
