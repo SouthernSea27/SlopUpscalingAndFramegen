@@ -27,8 +27,17 @@ namespace OptiScalerMenu
 		constexpr ImVec4 kRed{ 1.0f, 0.35f, 0.35f, 1.0f };
 		constexpr ImVec4 kGreen{ 0.30f, 0.95f, 0.35f, 1.0f };
 		constexpr ImVec4 kYellow{ 1.0f, 0.85f, 0.25f, 1.0f };
+		constexpr ImVec4 kLightRed{ 0.72f, 0.10f, 0.10f, 1.0f };
+		constexpr ImVec4 kLightGreen{ 0.08f, 0.46f, 0.14f, 1.0f };
+		constexpr ImVec4 kLightYellow{ 0.62f, 0.40f, 0.00f, 1.0f };
 		constexpr ImVec4 kBlue{ 0.45f, 0.78f, 1.0f, 1.0f };
 		constexpr ImVec4 kGrey{ 0.65f, 0.65f, 0.65f, 1.0f };
+
+		bool g_activeLightTheme = false;
+
+		ImVec4 StatusRed() { return g_activeLightTheme ? kLightRed : kRed; }
+		ImVec4 StatusGreen() { return g_activeLightTheme ? kLightGreen : kGreen; }
+		ImVec4 StatusYellow() { return g_activeLightTheme ? kLightYellow : kYellow; }
 
 		// Shared UI state (shared between the SMF OptiScaler tab and the standalone Insert window).
 		bool g_externalConflict = false;
@@ -174,7 +183,7 @@ namespace OptiScalerMenu
 		{
 			if (OptiScalerIni::DiffersFromStartup(a_sec, a_key)) {
 				ImGui::SameLine(0.0f, 6.0f * g_uiScale);
-				ImGui::TextColored(kYellow, "restart");
+				ImGui::TextColored(StatusYellow(), "restart");
 			}
 		}
 
@@ -559,7 +568,7 @@ namespace OptiScalerMenu
 			}
 			ImGui::SameLine();
 			if (capturing)
-				ImGui::TextColored(kYellow, "Press key... (Esc cancel, Backspace unbind)");
+				ImGui::TextColored(StatusYellow(), "Press key... (Esc cancel, Backspace unbind)");
 			else
 				ImGui::TextUnformatted(keyName.c_str());
 			ImGui::SameLine();
@@ -659,13 +668,13 @@ namespace OptiScalerMenu
 			const bool restartNeeded = OptiScalerIni::DiffersFromStartup(e);
 			if (changed && restartNeeded) {
 				ImGui::SameLine();
-				ImGui::TextColored(kYellow, "* restart");
+				ImGui::TextColored(StatusYellow(), "* restart");
 			} else if (restartNeeded) {
 				ImGui::SameLine();
-				ImGui::TextColored(kYellow, "restart");
+				ImGui::TextColored(StatusYellow(), "restart");
 			} else if (changed) {
 				ImGui::SameLine();
-				ImGui::TextColored(kYellow, "*");
+				ImGui::TextColored(StatusYellow(), "*");
 			}
 		}
 
@@ -755,6 +764,8 @@ namespace OptiScalerMenu
 		g_activeFontScale = std::clamp(targetPx / curFontSize, 0.50f, 1.50f);
 
 		const bool lightTheme = ReadBool("Menu", "LightTheme", false);
+		prevLightTheme = g_activeLightTheme;
+		g_activeLightTheme = lightTheme;
 
 		auto Clamp01 = [](float v) { return std::max(0.0f, std::min(v, 1.0f)); };
 		auto Mix = [](const ImVec4& a, const ImVec4& b, float t, float alpha = 1.0f) {
@@ -947,6 +958,7 @@ namespace OptiScalerMenu
 
 	ScopedTheme::~ScopedTheme()
 	{
+		g_activeLightTheme = prevLightTheme;
 		if (appliedFontScale)
 			ImGui::SetWindowFontScale(1.0f);
 		if (pushedColors > 0)
@@ -1227,16 +1239,16 @@ namespace OptiScalerMenu
 				const char* nowWho = a_st.optiScalerLoaded ? "OptiScaler" : "Slop";
 				const char* nextWho = s.optiScaler.load() ? "OptiScaler" : "Slop";
 				statusText = std::format("In charge now: {} | After restart: {}", nowWho, nextWho);
-				statusColor = kYellow;
+				statusColor = StatusYellow();
 			} else if (a_st.optiScalerAmdFgDirectWarn) {
 				statusText = "Warning: AMD FG running directly (OptiScaler not in FG path)";
-				statusColor = kYellow;
+				statusColor = StatusYellow();
 			} else if (a_st.optiScalerLoaded && a_st.optiScalerState == Config::OptiScalerState::kOk) {
 				statusText = "OptiScaler is in charge";
-				statusColor = kGreen;
+				statusColor = StatusGreen();
 			} else if (a_st.optiScalerLoaded) {
 				statusText = a_st.optiScalerStatus;
-				statusColor = kYellow;
+				statusColor = StatusYellow();
 			} else {
 				statusText = std::format("Slop is in charge ({})", a_st.optiScalerStatus);
 				statusColor = kGrey;
@@ -1318,7 +1330,7 @@ namespace OptiScalerMenu
 			ShowScaledTooltip("Single key for OptiScaler's own overlay ([Menu] ShortcutKey). Restart Skyrim to apply.");
 			if (OptiScalerIni::DiffersFromStartup("Menu", "ShortcutKey")) {
 				ImGui::SameLine(0.0f, 6.0f * g_uiScale);
-				ImGui::TextColored(kYellow, "restart");
+				ImGui::TextColored(StatusYellow(), "restart");
 			}
 
 			// If in tab and startup key still collides with OptiScaler's startup key, offer a button to open standalone window.
@@ -1336,11 +1348,11 @@ namespace OptiScalerMenu
 			const std::string hkErr = Hotkeys::LastCaptureError();
 			const bool iniDirty = OptiScalerIni::IsLoaded() && OptiScalerIni::IsDirty();
 			if (!g_hotkeyCollisionMsg.empty()) {
-				ImGui::TextColored(kRed, "%s", g_hotkeyCollisionMsg.c_str());
+				ImGui::TextColored(StatusRed(), "%s", g_hotkeyCollisionMsg.c_str());
 			} else if (!hkErr.empty()) {
-				ImGui::TextColored(kRed, "%s", hkErr.c_str());
+				ImGui::TextColored(StatusRed(), "%s", hkErr.c_str());
 			} else if (g_externalConflict) {
-				ImGui::TextColored(kYellow, "OptiScaler.ini changed on disk.");
+				ImGui::TextColored(StatusYellow(), "OptiScaler.ini changed on disk.");
 				ImGui::SameLine();
 				if (ImGui::SmallButton("Overwrite##optiOver")) {
 					if (OptiScalerIni::Save(true) == OptiScalerIni::SaveResult::kOk) {
@@ -1362,26 +1374,26 @@ namespace OptiScalerMenu
 				}
 			} else if (sameKeyNow) {
 				const std::string kname = OptiScalerIni::VkDisplayName(OptiScalerIni::FormatVkValue(optiVk));
-				ImGui::TextColored(kYellow, "Both menus open with %s.", kname.c_str());
+				ImGui::TextColored(StatusYellow(), "Both menus open with %s.", kname.c_str());
 				ImGui::SameLine();
 				if (ImGui::SmallButton("Use Home for OptiScaler's menu##optiUseHome")) {
 					ApplyOptiShortcutKey(VK_HOME, true);
 				}
 			} else if ((s.optiScaler.load() || a_st.optiScalerLoaded) && IsAgilityOn()) {
-				ImGui::TextColored(kYellow, "Agility SDK Upgrade is on. It can stop D3D12 from starting in Skyrim. Set it to false, save and restart.");
+				ImGui::TextColored(StatusYellow(), "Agility SDK Upgrade is on. It can stop D3D12 from starting in Skyrim. Set it to false, save and restart.");
 			} else if (a_st.optiScalerFromGameFolder) {
-				ImGui::TextColored(kYellow, "Note: OptiScaler is loaded from the game folder. This UI edits Data\\OptiScaler\\OptiScaler.ini.");
+				ImGui::TextColored(StatusYellow(), "Note: OptiScaler is loaded from the game folder. This UI edits Data\\OptiScaler\\OptiScaler.ini.");
 			} else if (OptiScalerIni::HasDualIni()) {
-				ImGui::TextColored(kYellow, "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
+				ImGui::TextColored(StatusYellow(), "Warning: two OptiScaler.ini files found (Data\\OptiScaler and game root) - edits may not apply.");
 			} else if (g_statusIsErr && !g_statusMsg.empty()) {
-				ImGui::TextColored(kRed, "%s", g_statusMsg.c_str());
+				ImGui::TextColored(StatusRed(), "%s", g_statusMsg.c_str());
 			} else if (iniDirty) {
 				// Strict priority: unsaved edits always replace "Saved".
-				ImGui::TextColored(kYellow, "Unsaved changes: save, then restart Skyrim.");
+				ImGui::TextColored(StatusYellow(), "Unsaved changes: save, then restart Skyrim.");
 			} else if (!g_statusMsg.empty()) {
-				ImGui::TextColored(kYellow, "%s", g_statusMsg.c_str());
+				ImGui::TextColored(StatusYellow(), "%s", g_statusMsg.c_str());
 			} else if (OptiScalerIni::SavedThisSession()) {
-				ImGui::TextColored(kYellow, "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.");
+				ImGui::TextColored(StatusYellow(), "Saved. Restart Skyrim to apply. Don't save in OptiScaler's own menu before that, or these changes are overwritten.");
 			}
 		}
 
@@ -1389,7 +1401,7 @@ namespace OptiScalerMenu
 		if (!OptiScalerIni::IsLoaded()) {
 			ImGui::Separator();
 			ImGui::TextColored(kGrey, "INI: %s", OptiScalerIni::ResolvedPath().c_str());
-			ImGui::TextColored(kYellow, "%s", OptiScalerIni::LastError().c_str());
+			ImGui::TextColored(StatusYellow(), "%s", OptiScalerIni::LastError().c_str());
 			ImGui::TextWrapped("Place OptiScaler files in Data\\OptiScaler\\ (rename OptiScaler.dll to OptiScaler.asi) and click Reload.");
 			if (ImGui::Button("Reload OptiScaler.ini")) {
 				if (OptiScalerIni::Load())
@@ -1827,7 +1839,7 @@ namespace OptiScalerMenu
 				ImGui::SeparatorText("Frame Generation (FSR-FG Inputs)");
 				ImGui::TextUnformatted("Current FSR-FG state:");
 				ImGui::SameLine();
-				ImGui::TextColored(a_st.optiScalerFeedFsrFg ? kGreen : kGrey, a_st.optiScalerFeedFsrFg ? "ON" : "OFF");
+				ImGui::TextColored(a_st.optiScalerFeedFsrFg ? StatusGreen() : kGrey, a_st.optiScalerFeedFsrFg ? "ON" : "OFF");
 				OptiCheckbox("FSRFGInputs", "SkipConfigForHudless", "Skip Config for HUDless", false);
 				ImGui::SameLine(0.0f, 10.0f * g_uiScale);
 				OptiCheckbox("FSRFGInputs", "SkipDispatchForHudless", "Skip Dispatch for HUDless", false);
@@ -2073,18 +2085,18 @@ namespace OptiScalerMenu
 				// Status line: Rendering now + ENB/non-ENB note + refused render-size reason (Part 1D)
 				if (a_st.dw > 0 && a_st.rw > 0) {
 					const int pct = static_cast<int>(std::lround(100.0 * static_cast<double>(a_st.rw) / static_cast<double>(a_st.dw)));
-					ImGui::TextColored(kGreen, "Rendering now: %ux%u (%d%%)", a_st.rw, a_st.rh, pct);
+					ImGui::TextColored(StatusGreen(), "Rendering now: %ux%u (%d%%)", a_st.rw, a_st.rh, pct);
 					const char* noteStr = a_st.enb
 						? "With ENB: save and restart to apply"
 						: "Restart to apply from here. OptiScaler's own menu applies it live.";
 					SameLineIfFits(CalcTextW(noteStr) + 4.0f * g_uiScale, 12.0f * g_uiScale);
 				}
 				if (a_st.enb)
-					ImGui::TextColored(kYellow, "With ENB: save and restart to apply");
+					ImGui::TextColored(StatusYellow(), "With ENB: save and restart to apply");
 				else
 					ImGui::TextDisabled("Restart to apply from here. OptiScaler's own menu applies it live.");
 				if (!a_st.scaleRefusalReason.empty()) {
-					ImGui::PushStyleColor(ImGuiCol_Text, kYellow);
+					ImGui::PushStyleColor(ImGuiCol_Text, StatusYellow());
 					ImGui::TextWrapped("Render smaller inactive: %s", a_st.scaleRefusalReason.c_str());
 					ImGui::PopStyleColor();
 				}

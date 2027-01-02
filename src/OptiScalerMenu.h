@@ -52,6 +52,7 @@ namespace OptiScalerMenu
 		int pushedColors = 0;
 		int pushedVars = 0;
 		bool appliedFontScale = false;
+		bool prevLightTheme = false;
 	};
 
 	// Renders the shared OptiScaler UI. When a_standaloneWindow is true, draws the Close button

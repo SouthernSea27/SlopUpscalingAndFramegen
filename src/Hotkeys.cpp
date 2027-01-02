@@ -13,6 +13,7 @@ namespace Hotkeys
 		constexpr std::uint32_t kMouseRight = kMouseBase + 1;
 		constexpr std::uint32_t kEscape = 0x01;
 		constexpr std::uint64_t kClashErrorTimeoutMs = 4500;
+		constexpr std::uint64_t kCaptureDrawTimeoutMs = 350;
 
 		constexpr bool IsCancelMouseButton(std::uint32_t a_code)
 		{
@@ -130,9 +131,27 @@ namespace Hotkeys
 				_captured.clear();
 				_lastError.clear();
 				_lastErrorMs = 0;
+				_lastCaptureDrawMs = GetTickCount64();
 				_captureIgnoreUntilUp = SnapshotPhysicallyDownCodes(true);
 				if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
 					_captureIgnoreUntilUp.insert(kEscape);
+			}
+
+			void CancelCapture()
+			{
+				bool wasCapturing = false;
+				{
+					std::lock_guard lock(_mutex);
+					if (_target) {
+						_target = nullptr;
+						_captured.clear();
+						_captureIgnoreUntilUp.clear();
+						_lastCaptureDrawMs = 0;
+						wasCapturing = true;
+					}
+				}
+				if (wasCapturing)
+					NotifyTransition();
 			}
 
 			void PollCapture(int a_frameCount, std::uint32_t a_uiMouseMask, bool a_uiEscActive)
@@ -162,39 +181,48 @@ namespace Hotkeys
 					if (!_target)
 						return;
 
-					// Release any keys that were already held when capture started (e.g. the click on Rebind).
-					for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
-						const bool stillDown = (*it == kEscape)
-							? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
-							: IsCodePhysicallyDown(*it);
-						if (!stillDown)
-							it = _captureIgnoreUntilUp.erase(it);
-						else
-							++it;
-					}
-
-					// Escape cancels capture cleanly without binding Escape.
-					if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !_captureIgnoreUntilUp.contains(kEscape)) {
-						_target = nullptr;
-						_captured.clear();
-						_captureIgnoreUntilUp.clear();
-						_swallowEsc = true;
-						_swallowEscFresh = true;
+					const std::uint64_t nowMs = GetTickCount64();
+					if (CancelIfDrawTimedOutLocked(nowMs)) {
 						cancelled = true;
 					} else {
-						// Left or right click cancels capture cleanly and keeps the old key.
-						const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseLeft);
-						const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseRight);
-						if (lmbDown || rmbDown) {
+						_lastCaptureDrawMs = nowMs;
+
+						// Release any keys that were already held when capture started (e.g. the click on Rebind).
+						for (auto it = _captureIgnoreUntilUp.begin(); it != _captureIgnoreUntilUp.end();) {
+							const bool stillDown = (*it == kEscape)
+								? ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+								: IsCodePhysicallyDown(*it);
+							if (!stillDown)
+								it = _captureIgnoreUntilUp.erase(it);
+							else
+								++it;
+						}
+
+						// Escape cancels capture cleanly without binding Escape.
+						if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !_captureIgnoreUntilUp.contains(kEscape)) {
 							_target = nullptr;
 							_captured.clear();
 							_captureIgnoreUntilUp.clear();
-							if (lmbDown)
-								_swallowMouseMask |= 1u;
-							if (rmbDown)
-								_swallowMouseMask |= 2u;
-							_swallowMouseFresh = true;
+							_lastCaptureDrawMs = 0;
+							_swallowEsc = true;
+							_swallowEscFresh = true;
 							cancelled = true;
+						} else {
+							// Left or right click cancels capture cleanly and keeps the old key.
+							const bool lmbDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseLeft);
+							const bool rmbDown = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) && !_captureIgnoreUntilUp.contains(kMouseRight);
+							if (lmbDown || rmbDown) {
+								_target = nullptr;
+								_captured.clear();
+								_captureIgnoreUntilUp.clear();
+								_lastCaptureDrawMs = 0;
+								if (lmbDown)
+									_swallowMouseMask |= 1u;
+								if (rmbDown)
+									_swallowMouseMask |= 2u;
+								_swallowMouseFresh = true;
+								cancelled = true;
+							}
 						}
 					}
 
@@ -232,6 +260,7 @@ namespace Hotkeys
 								_target = nullptr;
 								_captured.clear();
 								_captureIgnoreUntilUp.clear();
+								_lastCaptureDrawMs = 0;
 								return;
 							}
 						}
@@ -239,6 +268,7 @@ namespace Hotkeys
 						_target = nullptr;
 						_captured.clear();
 						_captureIgnoreUntilUp.clear();
+						_lastCaptureDrawMs = 0;
 						finished = true;
 					}
 				}
@@ -253,6 +283,7 @@ namespace Hotkeys
 			bool IsCapturing()
 			{
 				std::lock_guard lock(_mutex);
+				CancelIfDrawTimedOutLocked(GetTickCount64());
 				return _target != nullptr;
 			}
 
@@ -293,6 +324,10 @@ namespace Hotkeys
 			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
 			{
 				SyncMenuTransitions();
+				{
+					std::lock_guard lock(_mutex);
+					CancelIfDrawTimedOutLocked(GetTickCount64());
+				}
 				if (!a_event) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -407,6 +442,7 @@ namespace Hotkeys
 							_target = nullptr;
 							_captured.clear();
 							_captureIgnoreUntilUp.clear();
+							_lastCaptureDrawMs = 0;
 							if (a_code == kMouseLeft) {
 								_swallowMouseMask |= 1u;
 								_swallowMouseFresh = true;
@@ -501,6 +537,7 @@ namespace Hotkeys
 							_target = nullptr;
 							_captured.clear();
 							_captureIgnoreUntilUp.clear();
+							_lastCaptureDrawMs = 0;
 							return;
 						}
 					}
@@ -508,6 +545,7 @@ namespace Hotkeys
 					_target = nullptr;
 					_captured.clear();
 					_captureIgnoreUntilUp.clear();
+					_lastCaptureDrawMs = 0;
 					finished = true;
 				}
 				if (finished) {
@@ -523,10 +561,23 @@ namespace Hotkeys
 			std::uint64_t                     _seenTransitionEpoch{ 0 };
 			std::atomic<std::uint64_t>        _transitionEpoch{ 0 };
 
+			bool CancelIfDrawTimedOutLocked(std::uint64_t a_nowMs)
+			{
+				if (_target && _lastCaptureDrawMs != 0 && (a_nowMs - _lastCaptureDrawMs) > kCaptureDrawTimeoutMs) {
+					_target = nullptr;
+					_captured.clear();
+					_captureIgnoreUntilUp.clear();
+					_lastCaptureDrawMs = 0;
+					return true;
+				}
+				return false;
+			}
+
 			std::mutex                        _mutex;                 // guards capture state (shared with menu thread)
 			Config::Hotkey*                   _target{ nullptr };
 			std::vector<std::uint32_t>        _captured;
 			std::unordered_set<std::uint32_t> _captureIgnoreUntilUp;  // keys/buttons held when BeginCapture started
+			std::uint64_t                     _lastCaptureDrawMs{ 0 };
 			std::uint32_t                     _swallowMouseMask{ 0 }; // bit 0 = LMB, bit 1 = RMB
 			bool                              _swallowMouseFresh{ false };
 			bool                              _swallowEsc{ false };
@@ -551,6 +602,11 @@ namespace Hotkeys
 	void BeginCapture(Config::Hotkey* a_target)
 	{
 		Sink::GetSingleton()->BeginCapture(a_target);
+	}
+
+	void CancelCapture()
+	{
+		Sink::GetSingleton()->CancelCapture();
 	}
 
 	void PollCapture(int a_frameCount, std::uint32_t a_uiMouseMask, bool a_uiEscActive)

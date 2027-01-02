@@ -252,6 +252,7 @@ namespace Hotkeys
 
 	// Capture mode for the menu's "rebind" button: the next 1-2 keys pressed become the binding.
 	void BeginCapture(Config::Hotkey* a_target);
+	void CancelCapture();
 	void PollCapture(int a_frameCount = -1, std::uint32_t a_uiMouseMask = 0, bool a_uiEscActive = false);
 	bool IsCapturing();
 	bool IsSwallowingMouse();

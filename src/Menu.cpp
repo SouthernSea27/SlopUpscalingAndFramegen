@@ -1375,12 +1375,15 @@ namespace Menu
 			static bool wasOpen = false;
 			static bool hotkeyWasDown = true;
 			static ImVec2 lastVpSize{ 0.0f, 0.0f };
+			static float lastFontFactor = -1.0f;
 
 			const bool isOpenNow = optiWindow && optiWindow->IsOpen.load();
 			if (!isOpenNow) {
 				if (wasOpen) {
 					wasOpen = false;
 					hotkeyWasDown = true;
+					if (!IsSmfMainMenuOpen())
+						Hotkeys::CancelCapture();
 					Hotkeys::NotifyMenuTransition();
 				}
 				return;
@@ -1442,26 +1445,33 @@ namespace Menu
 			const ImVec2 center{ vpPos.x + vpSize.x * 0.5f, vpPos.y + vpSize.y * 0.5f };
 
 			const bool vpChanged = (std::fabs(vpSize.x - lastVpSize.x) > 1.0f || std::fabs(vpSize.y - lastVpSize.y) > 1.0f);
+			const bool scaleChanged = (lastFontFactor > 0.0f && std::fabs(layoutScale.fontFactor - lastFontFactor) > 0.001f);
 			const ImGuiCond cond = (vpChanged || smallViewport) ? ImGuiCond_Appearing : ImGuiCond_FirstUseEver;
 			if (vpChanged)
 				lastVpSize = vpSize;
+			if (lastFontFactor <= 0.0f || scaleChanged)
+				lastFontFactor = layoutScale.fontFactor;
 
 			ImGui::SetNextWindowSizeConstraints(ImVec2{ std::min(320.0f, maxW), std::min(240.0f, maxH) }, ImVec2{ maxW, maxH });
 			ImGui::SetNextWindowPos(center, vpChanged ? ImGuiCond_Always : cond, ImVec2{ 0.5f, 0.5f });
-			ImGui::SetNextWindowSize(initSize, vpChanged ? ImGuiCond_Always : cond);
+			ImGui::SetNextWindowSize(initSize, (vpChanged || scaleChanged) ? ImGuiCond_Always : cond);
 
 			OptiScalerMenu::ScopedTheme optiTheme(vpSize.x, vpSize.y, false);
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 12.0f, 10.0f });
 			bool open = true;
 			bool closeReq = false;
 			if (ImGui::Begin("OptiScaler settings (Slop Upscaling)###SlopOptiStandaloneWin", &open, ImGuiWindowFlags_NoCollapse)) {
 				OptiScalerMenu::RenderBody(MakeOptiStatusView(st), true, &closeReq);
 			}
 			ImGui::End();
+			ImGui::PopStyleVar();
 
 			if ((!open && !swallowMouse) || closeReq) {
 				wasOpen = false;
 				optiWindow->IsOpen = false;
 				hotkeyWasDown = true;
+				if (!IsSmfMainMenuOpen())
+					Hotkeys::CancelCapture();
 				Hotkeys::NotifyMenuTransition();
 			}
 		}
@@ -1481,6 +1491,8 @@ namespace Menu
 		void __stdcall RenderGuide()
 		{
 			lastSmfMainMenuMs = GetTickCount64();
+			if (!IsOptiScalerWindowOpen())
+				Hotkeys::CancelCapture();
 			ScopedSlopDarkTheme theme;
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
 				ImGui::TextWrapped("Plain-English guide to every option in Slop Upscaling and Framegen. "
@@ -1780,6 +1792,8 @@ namespace Menu
 		void __stdcall RenderLog()
 		{
 			lastSmfMainMenuMs = GetTickCount64();
+			if (!IsOptiScalerWindowOpen())
+				Hotkeys::CancelCapture();
 			ScopedSlopDarkTheme theme;
 			if (ImGui::BeginChild("##slopCanvas", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY)) {
 				ImGui::SeparatorText("Recent log (newest last)");
@@ -1863,7 +1877,10 @@ namespace Menu
 	{
 		if (!optiWindow)
 			return;
-		optiWindow->IsOpen = !optiWindow->IsOpen.load();
+		const bool nextOpen = !optiWindow->IsOpen.load();
+		optiWindow->IsOpen = nextOpen;
+		if (!nextOpen && !IsSmfMainMenuOpen())
+			Hotkeys::CancelCapture();
 		Hotkeys::NotifyMenuTransition();
 	}
 
