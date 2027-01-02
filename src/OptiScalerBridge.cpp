@@ -1,6 +1,7 @@
 #include "OptiScalerBridge.h"
 
 #include "Config.h"
+#include "OptiScalerIni.h"
 
 #include <algorithm>
 #include <array>
@@ -342,6 +343,75 @@ namespace OptiScalerBridge
 			return parsed;
 		}
 
+		// Startup guard for Data\OptiScaler\OptiScaler.ini:
+		// OptiScaler <= 0.9.5 writes FsrAgilitySDKUpgrade=auto when saving its INI, and on Windows 10
+		// enables Agility SDK upgrade in memory at startup when the key is "auto". Patch missing, empty,
+		// "auto", or unrecognised values to "false" before InspectOptiScalerIni() and LoadLibraryExW().
+		// Leave explicit false/0 untouched, leave explicit true/1 untouched (so the existing warning stays),
+		// never create a missing INI, and never block startup on write failure.
+		void EnsureAgilityUpgradeDisabledOnDisk(const std::wstring& a_iniPath)
+		{
+			const std::string iniUtf8 = stl::utf16_to_utf8(a_iniPath).value_or("?");
+			std::error_code ec;
+			if (!std::filesystem::exists(a_iniPath, ec)) {
+				logger::info("[OptiScaler] OptiScaler.ini not found at {}; skipping FsrAgilitySDKUpgrade startup check", iniUtf8);
+				return;
+			}
+
+			std::ifstream in{ std::filesystem::path(a_iniPath) };
+			if (!in.is_open()) {
+				logger::warn("[OptiScaler] Could not read {} to check [FSR] FsrAgilitySDKUpgrade; continuing load", iniUtf8);
+				return;
+			}
+
+			bool keyFound = false;
+			std::string rawVal;
+			std::string section, line;
+			bool firstLine = true;
+			while (std::getline(in, line)) {
+				if (firstLine) {
+					firstLine = false;
+					if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+					    static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+						line.erase(0, 3);
+					}
+				}
+				if (const auto semi = line.find(';'); semi != std::string::npos)
+					line.erase(semi);
+				line = TrimA(line);
+				if (line.empty() || line[0] == '#')
+					continue;
+				if (line.front() == '[' && line.back() == ']') {
+					section = LowerA(TrimA(line.substr(1, line.size() - 2)));
+					continue;
+				}
+				const auto eq = line.find('=');
+				if (eq == std::string::npos)
+					continue;
+				const auto key = LowerA(TrimA(line.substr(0, eq)));
+				if (section == "fsr" && key == "fsragilitysdkupgrade") {
+					keyFound = true;
+					rawVal = TrimA(line.substr(eq + 1));
+				}
+			}
+			in.close();
+
+			const std::string valLower = LowerA(rawVal);
+			if (keyFound && (valLower == "false" || valLower == "0"))
+				return;
+			if (keyFound && (valLower == "true" || valLower == "1"))
+				return;
+
+			const std::string oldDesc = !keyFound ? "<missing>" : (rawVal.empty() ? "<empty>" : rawVal);
+			std::string err;
+			if (!OptiScalerIni::WriteSingleKeyOnDisk("FSR", "FsrAgilitySDKUpgrade", "false", &err, false)) {
+				logger::warn("[OptiScaler] Could not patch [FSR] FsrAgilitySDKUpgrade (was {}) to false in {}: {}; continuing load",
+					oldDesc, iniUtf8, err.empty() ? "write failed" : err);
+				return;
+			}
+			logger::info("[OptiScaler] Patched [FSR] FsrAgilitySDKUpgrade from {} to false in {} before load", oldDesc, iniUtf8);
+		}
+
 		// Read-only startup inspection of OptiScaler.ini:
 		// 1. Determines whether to feed FFX FG + HUD-less (FGInput=fsrfg / nofg / none, or auto when
 		//    FGOutput is also nofg/auto) or use a plain passthrough swap chain (FGInput=upscaler / other / unreadable).
@@ -572,6 +642,7 @@ namespace OptiScalerBridge
 		}
 
 		const std::wstring iniPath = (std::filesystem::path(g_candidatePath).parent_path() / L"OptiScaler.ini").wstring();
+		EnsureAgilityUpgradeDisabledOnDisk(iniPath);
 		const bool feedFg = InspectOptiScalerIni(iniPath, true);
 
 		const std::string pathUtf8 = stl::utf16_to_utf8(g_candidatePath).value_or(g_candidateFilename);

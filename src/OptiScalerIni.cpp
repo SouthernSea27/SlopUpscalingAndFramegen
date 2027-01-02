@@ -525,7 +525,7 @@ namespace OptiScalerIni
 	}
 
 	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
-		std::string* a_outError)
+		std::string* a_outError, bool a_markSaved)
 	{
 		const std::wstring iniPathW = !g_iniPathW.empty() ? g_iniPathW : (ExeDirectory() + L"Data\\OptiScaler\\OptiScaler.ini");
 		std::error_code ec;
@@ -695,8 +695,10 @@ namespace OptiScalerIni
 				g_loadedMtime = std::filesystem::last_write_time(iniPathW, ec);
 			}
 		}
-		g_savedThisSession = true;
-		logger::info("[OptiScalerIni] Updated [{}] {}={} on disk", a_section, a_key, a_value);
+		if (a_markSaved) {
+			g_savedThisSession = true;
+			logger::info("[OptiScalerIni] Updated [{}] {}={} on disk", a_section, a_key, a_value);
+		}
 		return true;
 	}
 

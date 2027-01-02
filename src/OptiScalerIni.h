@@ -88,8 +88,10 @@ namespace OptiScalerIni
 
 	// Updates only [a_section] a_key directly on disk (starting from the current file on disk so unsaved
 	// edits in the OptiScaler tab are neither saved nor lost), then syncs the in-memory entry for that key.
+	// Pass a_markSaved = false for automatic startup patches before OptiScaler loads so the OptiScaler tab
+	// does not report "Saved. Restart Skyrim to apply.".
 	bool WriteSingleKeyOnDisk(std::string_view a_section, std::string_view a_key, const std::string& a_value,
-		std::string* a_outError = nullptr);
+		std::string* a_outError = nullptr, bool a_markSaved = true);
 
 	// Curated enum choices for known OptiScaler 0.9.5 keys (empty if not kEnum).
 	std::vector<EnumChoice> EnumChoicesFor(const Entry& a_entry);
