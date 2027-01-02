@@ -176,7 +176,7 @@ namespace Hotkeys
 						return;
 
 					const std::uint64_t nowMs = GetTickCount64();
-					if (CancelIfDrawTimedOutLocked(nowMs)) {
+					if (CancelIfMenuClosedOrTimedOutLocked(nowMs)) {
 						cancelled = true;
 					} else {
 						_lastCaptureDrawMs = nowMs;
@@ -276,9 +276,18 @@ namespace Hotkeys
 
 			bool IsCapturing()
 			{
-				std::lock_guard lock(_mutex);
-				CancelIfDrawTimedOutLocked(GetTickCount64());
-				return _target != nullptr;
+				bool cancelled = false;
+				bool active = false;
+				{
+					std::lock_guard lock(_mutex);
+					if (CancelIfMenuClosedOrTimedOutLocked(GetTickCount64())) {
+						cancelled = true;
+					}
+					active = (_target != nullptr);
+				}
+				if (cancelled)
+					NotifyTransition();
+				return active;
 			}
 
 			bool IsSwallowingMouse()
@@ -322,10 +331,8 @@ namespace Hotkeys
 					bool cancelled = false;
 					{
 						std::lock_guard lock(_mutex);
-						if (CancelIfDrawTimedOutLocked(GetTickCount64())) {
+						if (CancelIfMenuClosedOrTimedOutLocked(GetTickCount64())) {
 							cancelled = true;
-						} else if (_target && !Menu::IsSmfMainMenuOpen() && !Menu::IsOptiScalerWindowOpen()) {
-							cancelled = CancelCaptureLocked();
 						}
 					}
 					if (cancelled) {
@@ -582,9 +589,17 @@ namespace Hotkeys
 				return true;
 			}
 
-			bool CancelIfDrawTimedOutLocked(std::uint64_t a_nowMs)
+			bool CancelIfMenuClosedOrTimedOutLocked(std::uint64_t a_nowMs)
 			{
-				if (_target && _lastCaptureDrawMs != 0 && (a_nowMs - _lastCaptureDrawMs) > kCaptureDrawTimeoutMs) {
+				if (!_target)
+					return false;
+				const bool optiOpen = Menu::IsOptiScalerWindowOpen();
+				const bool smfOpen = Menu::IsSmfMainMenuOpen();
+				if (!smfOpen && !optiOpen) {
+					return CancelCaptureLocked();
+				}
+				if (!optiOpen && !Menu::HasExactSmfMenuState() &&
+				    _lastCaptureDrawMs != 0 && (a_nowMs - _lastCaptureDrawMs) > kCaptureDrawTimeoutMs) {
 					return CancelCaptureLocked();
 				}
 				return false;

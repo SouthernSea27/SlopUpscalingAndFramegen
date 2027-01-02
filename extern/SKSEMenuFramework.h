@@ -29,6 +29,7 @@ namespace SKSEMenuFramework {
         typedef void(__stdcall* HudElementCallback)();
         using ActionFunction = void (*)();
         using AddWindowFunction = Model::WindowInterface* (*)(RenderFunction);
+        using GetMainWindowFunction = Model::WindowInterface* (*)();
         using AddSectionItemFunction = void (*)(const char* path, RenderFunction rendererFunction);
         using RegisterHudElementFunction = int64_t (*)(HudElementCallback callback);
         using UnregisterHudElementFunction = void (*)(uint64_t id);
@@ -79,6 +80,10 @@ namespace SKSEMenuFramework {
             return func(rendererFunction);
         }
         return nullptr;
+    }
+    inline Model::WindowInterface* GetMainWindow() {
+        static auto func = Internal::GetFunction<Model::GetMainWindowFunction>("GetMainWindow");
+        return func ? func() : nullptr;
     }
     inline bool HasHudElements() {
         return Internal::GetFunction<Model::RegisterHudElementFunction>("RegisterHudElement") != nullptr;

@@ -40,6 +40,10 @@ namespace Menu
 		std::optional<TabId> pendingTab;
 		std::atomic<bool> smfHudActive{ false };
 		std::atomic<std::uint64_t> lastSmfMainMenuMs{ 0 };
+		std::atomic<std::uint64_t> smfHudFrame{ 0 };
+		std::atomic<std::uint64_t> lastSmfMainMenuHudFrame{ 0 };
+		std::atomic<std::uint64_t> lastSettingsHudFrame{ 0 };
+		SKSEMenuFramework::Model::WindowInterface* smfMainWindow = nullptr;
 		SKSEMenuFramework::Model::HudElement* hudElement = nullptr;
 		SKSEMenuFramework::Model::WindowInterface* optiWindow = nullptr;
 
@@ -1490,7 +1494,9 @@ namespace Menu
 
 		void __stdcall RenderGuide()
 		{
-			lastSmfMainMenuMs = GetTickCount64();
+			lastSmfMainMenuMs.store(GetTickCount64(), std::memory_order_release);
+			if (smfHudActive.load(std::memory_order_acquire))
+				lastSmfMainMenuHudFrame.store(smfHudFrame.load(std::memory_order_acquire), std::memory_order_release);
 			if (!IsOptiScalerWindowOpen())
 				Hotkeys::CancelCapture();
 			ScopedSlopDarkTheme theme;
@@ -1580,6 +1586,18 @@ namespace Menu
 		// ---- SKSE Menu Framework HUD Overlay Widget -------------------------------------------
 		void __stdcall RenderOverlayHud()
 		{
+			const std::uint64_t curHudFrame = smfHudFrame.fetch_add(1, std::memory_order_acq_rel) + 1;
+			if (!IsOptiScalerWindowOpen() && Hotkeys::IsCapturing()) {
+				if (!IsSmfMainMenuOpen()) {
+					Hotkeys::CancelCapture();
+				} else {
+					const std::uint64_t lastSettings = lastSettingsHudFrame.load(std::memory_order_acquire);
+					if (lastSettings != 0 && curHudFrame > lastSettings && (curHudFrame - lastSettings) >= 2) {
+						Hotkeys::CancelCapture();
+					}
+				}
+			}
+
 			auto& s = Config::Get();
 			if (!s.showOverlay.load())
 				return;
@@ -1791,7 +1809,9 @@ namespace Menu
 
 		void __stdcall RenderLog()
 		{
-			lastSmfMainMenuMs = GetTickCount64();
+			lastSmfMainMenuMs.store(GetTickCount64(), std::memory_order_release);
+			if (smfHudActive.load(std::memory_order_acquire))
+				lastSmfMainMenuHudFrame.store(smfHudFrame.load(std::memory_order_acquire), std::memory_order_release);
 			if (!IsOptiScalerWindowOpen())
 				Hotkeys::CancelCapture();
 			ScopedSlopDarkTheme theme;
@@ -1814,9 +1834,16 @@ namespace Menu
 		void __stdcall RenderSettings()
 		{
 			const std::uint64_t nowMs = GetTickCount64();
-			const std::uint64_t prevMs = lastSmfMainMenuMs.exchange(nowMs);
-			if (prevMs == 0 || (nowMs - prevMs) >= 250)
+			const std::uint64_t prevMs = lastSmfMainMenuMs.exchange(nowMs, std::memory_order_acq_rel);
+			if (smfHudActive.load(std::memory_order_acquire)) {
+				const std::uint64_t curHudFrame = smfHudFrame.load(std::memory_order_acquire);
+				const std::uint64_t prevFrame = lastSmfMainMenuHudFrame.exchange(curHudFrame, std::memory_order_acq_rel);
+				lastSettingsHudFrame.store(curHudFrame, std::memory_order_release);
+				if (prevFrame == 0 || (curHudFrame > prevFrame && (curHudFrame - prevFrame) >= 2))
+					Hotkeys::NotifyMenuTransition();
+			} else if (prevMs == 0 || (nowMs - prevMs) >= 250) {
 				Hotkeys::NotifyMenuTransition();
+			}
 			const auto st = CopyStatus();
 			const bool optiFromGameFolder = st.optiScalerFromGameFolder;
 			if (!optiFromGameFolder)
@@ -1899,8 +1926,22 @@ namespace Menu
 
 	bool IsSmfMainMenuOpen()
 	{
-		const auto last = lastSmfMainMenuMs.load();
+		if (smfMainWindow)
+			return smfMainWindow->IsOpen.load();
+		if (smfHudActive.load(std::memory_order_acquire)) {
+			const auto lastFrame = lastSmfMainMenuHudFrame.load(std::memory_order_acquire);
+			if (lastFrame == 0)
+				return false;
+			const auto curFrame = smfHudFrame.load(std::memory_order_acquire);
+			return curFrame >= lastFrame && (curFrame - lastFrame) < 2;
+		}
+		const auto last = lastSmfMainMenuMs.load(std::memory_order_acquire);
 		return last != 0 && (GetTickCount64() - last) < 250;
+	}
+
+	bool HasExactSmfMenuState()
+	{
+		return smfMainWindow != nullptr || smfHudActive.load(std::memory_order_acquire);
 	}
 
 	void Register()
@@ -1913,10 +1954,11 @@ namespace Menu
 		SKSEMenuFramework::AddSectionItem("Settings", RenderSettings);
 		SKSEMenuFramework::AddSectionItem("Guide", RenderGuide);
 		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
+		smfMainWindow = SKSEMenuFramework::GetMainWindow();
 		optiWindow = SKSEMenuFramework::AddWindow(RenderOptiScalerWindow);
 		hudElement = SKSEMenuFramework::AddHudElement(RenderOverlayHud);
 		smfHudActive = (hudElement != nullptr && hudElement->IsRegistered());
-		logger::info("Menu: registered with SKSE Menu Framework (HUD overlay widget: {}, standalone OptiScaler window: {})",
-			smfHudActive.load() ? "SMF" : "D3D11 fallback", optiWindow ? "yes" : "no");
+		logger::info("Menu: registered with SKSE Menu Framework (HUD overlay widget: {}, standalone OptiScaler window: {}, exact main window state: {})",
+			smfHudActive.load() ? "SMF" : "D3D11 fallback", optiWindow ? "yes" : "no", smfMainWindow ? "yes" : "no");
 	}
 }

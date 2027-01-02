@@ -278,4 +278,5 @@ namespace Menu
 	void OpenOptiScalerWindow();
 	bool IsOptiScalerWindowOpen();
 	bool IsSmfMainMenuOpen();
+	bool HasExactSmfMenuState();
 }
